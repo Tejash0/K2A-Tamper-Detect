@@ -1,6 +1,7 @@
 node_modules
 c_refrences
 .env
+res
 # Hardhat files
 cache/
 artifacts/
