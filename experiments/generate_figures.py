@@ -5,7 +5,7 @@ Reads experiments/results.csv and saves 4 publication-quality PNG figures
 to docs/res/.
 
 Usage:
-  /home/moksh/Coding/K2A-Tamper-Detect/ai-service/.venv/bin/python \
+  /home/moksh/Coding/K2A/code/ai-service/.venv/bin/python \
     experiments/generate_figures.py
 """
 
@@ -27,20 +27,34 @@ RESULTS_CSV = os.environ.get(
 OUT_DIR = os.path.join(REPO_ROOT, "docs", "res")
 os.makedirs(OUT_DIR, exist_ok=True)
 
-# Publication style
+# Publication style.
+#
+# Every figure is authored at COL_WIDTH_IN so that \includegraphics[width=
+# \columnwidth] in the paper places it 1:1 and the point sizes below are the
+# sizes that reach the page. Authoring wider and letting LaTeX shrink the image
+# is what previously drove figure text down to 5.1-6.7 pt against 10 pt body
+# text, and made it differ between figures because each had a different width.
+COL_WIDTH_IN = 3.5  # IEEEtran \columnwidth
+
 plt.rcParams.update(
     {
+        # Nimbus Roman is metric-compatible with Times, which is what the
+        # paper's newtx/TeX Gyre Termes body face is. Matplotlib's default
+        # serif (DejaVu Serif) is visibly wider and does not match it.
         "font.family": "serif",
-        "font.size": 11,
-        "axes.titlesize": 12,
-        "axes.labelsize": 11,
-        "xtick.labelsize": 10,
-        "ytick.labelsize": 10,
-        "legend.fontsize": 10,
+        "font.serif": ["Nimbus Roman", "Liberation Serif", "DejaVu Serif"],
+        "mathtext.fontset": "stix",
+        "font.size": 8,
+        "axes.titlesize": 9,
+        "axes.labelsize": 8,
+        "xtick.labelsize": 8,
+        "ytick.labelsize": 8,
+        "legend.fontsize": 7,
         "figure.dpi": 150,
-        "savefig.dpi": 200,
+        # IET requires >= 300 dpi for halftone and combination artwork.
+        "savefig.dpi": 600,
         "savefig.bbox": "tight",
-        "savefig.pad_inches": 0.05,
+        "savefig.pad_inches": 0.02,
     }
 )
 
@@ -122,7 +136,7 @@ def fig1_hamming_dist(rows):
     frame_delete_x264 = column_values(rows, "hamming_frame_delete_x264")
     overlay = column_values(rows, "hamming_overlay")
 
-    fig, ax = plt.subplots(figsize=(6, 4))
+    fig, ax = plt.subplots(figsize=(COL_WIDTH_IN, COL_WIDTH_IN * 4 / 6))
 
     all_vals = genuine + frame_delete_mp4v + frame_delete_x264 + overlay
     bins = range(0, max(all_vals, default=0) + 3)
@@ -170,10 +184,12 @@ def fig2_hash_comparison(rows):
         "brightness",
         "overlay",
     ]
+    # Single-line: these are set rotated, where an embedded newline stacks the
+    # second line away from its tick and reads as a separate label.
     labels = [
         "Re-encode",
-        "Frame Delete\n(mp4v)",
-        "Frame Delete\n(x264)",
+        "Frame Delete (mp4v)",
+        "Frame Delete (x264)",
         "Brightness",
         "Text Overlay",
     ]
@@ -196,7 +212,7 @@ def fig2_hash_comparison(rows):
     x = np.arange(len(labels))
     width = 0.26
 
-    fig, ax = plt.subplots(figsize=(7, 4.5))
+    fig, ax = plt.subplots(figsize=(COL_WIDTH_IN, COL_WIDTH_IN * 4.5 / 7))
     bars1 = ax.bar(
         x - width,
         bar_heights(k2a_means),
@@ -228,9 +244,12 @@ def fig2_hash_comparison(rows):
     ax.set_ylabel("Mean Hamming Distance (bits)")
     ax.set_title("Mean Hamming Distance by Tamper Type:\nK2A vs. pHash vs. dHash")
     ax.set_xticks(x)
-    ax.set_xticklabels(labels)
+    # Rotated: at column width these five labels collide when set horizontally.
+    ax.set_xticklabels(labels, rotation=30, ha="right", rotation_mode="anchor")
     ax.legend()
     ax.grid(axis="y", alpha=0.3)
+    # Headroom so the value label over the 27.7 bar clears the legend and title.
+    ax.set_ylim(top=max(bar_heights(k2a_means)) * 1.22)
 
     # Value labels on K2A bars
     for bar, mean in zip(bars1, k2a_means):
@@ -286,15 +305,19 @@ def fig3_detection_matrix(rows):
     # Matrix: rows=tampers, cols=[SHA-256 detected, K2A detected]
     matrix = np.array([[s, k] for s, k in zip(sha256_det, k2a_det)], dtype=float)
 
-    fig, ax = plt.subplots(figsize=(5, 4))
+    # Narrower canvas than the others: this figure's y-tick labels are tamper
+    # names that sit outside the axes, so bbox_inches="tight" adds their width
+    # to the saved image. Authoring at 0.86 of the column lands the finished
+    # PNG at the same ~3.1 in as the other three, so all four scale alike.
+    fig, ax = plt.subplots(figsize=(COL_WIDTH_IN * 0.86, COL_WIDTH_IN * 4 / 5))
 
     cmap = ListedColormap(["#d73027", "#1a9850"])
-    im = ax.imshow(matrix, cmap=cmap, vmin=0, vmax=1, aspect="auto")
+    ax.imshow(matrix, cmap=cmap, vmin=0, vmax=1, aspect="auto")
 
     ax.set_xticks([0, 1])
-    ax.set_xticklabels(["SHA-256\nDetected", "K2A-Hash\nDetected"], fontsize=10)
+    ax.set_xticklabels(["SHA-256\nDetected", "K2A-Hash\nDetected"])
     ax.set_yticks(range(len(labels)))
-    ax.set_yticklabels(labels, fontsize=10)
+    ax.set_yticklabels(labels)
 
     for i in range(len(labels)):
         for j in range(2):
@@ -307,18 +330,26 @@ def fig3_detection_matrix(rows):
                 text,
                 ha="center",
                 va="center",
-                fontsize=11,
                 fontweight="bold",
                 color=color,
             )
 
     green_patch = mpatches.Patch(color="#1a9850", label="Detected")
     red_patch = mpatches.Patch(color="#d73027", label="Not detected")
+    # Below the axes, not outside them to the right. An anchor of (1.45, 1.02)
+    # put the legend 45 per cent of the axes width past the plot, and
+    # savefig(bbox_inches="tight") then grew the saved image to include it --
+    # which is what made this figure 4.93 in wide instead of 3.5, so LaTeX
+    # shrank it and its text landed at 5.7 pt while the others sat at 9.
     ax.legend(
-        handles=[green_patch, red_patch], loc="upper right", bbox_to_anchor=(1.45, 1.02)
+        handles=[green_patch, red_patch],
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.28),
+        ncol=2,
+        frameon=False,
     )
 
-    ax.set_title("Dual-Hash Detection Matrix\n(SHA-256 vs. K2A-Hash)", fontsize=12)
+    ax.set_title("Dual-Hash Detection Matrix\n(SHA-256 vs. K2A-Hash)")
     ax.set_xlabel("Hash Method")
     ax.set_ylabel("Tamper Type")
 
@@ -338,7 +369,7 @@ def fig4_compute_time(rows):
         return
     xs, ys = zip(*pairs)
 
-    fig, ax = plt.subplots(figsize=(6, 4))
+    fig, ax = plt.subplots(figsize=(COL_WIDTH_IN, COL_WIDTH_IN * 4 / 6))
     ax.scatter(
         xs, ys, color="steelblue", alpha=0.7, s=40, edgecolors="white", linewidths=0.5
     )
