@@ -1,13 +1,9 @@
 import json
-import os
-import sys
 
+import gen_merkle_vectors
 import pytest
 
 from k2a import record as r
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
-import gen_merkle_vectors  # noqa: E402
 
 CAM = r.camera_id("cam-test")
 DEP = r.Deployment.of(31337, "0x" + "11" * 20)

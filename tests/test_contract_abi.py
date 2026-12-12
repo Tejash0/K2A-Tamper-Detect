@@ -1,13 +1,10 @@
 import json
 import os
-import sys
 
+import export_abi
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
-import export_abi  # noqa: E402
-
-from k2a.contract import ABI  # noqa: E402
+from k2a.contract import ABI
 
 
 @pytest.mark.skipif(not os.path.exists(export_abi.ARTIFACT), reason="run npx hardhat compile")
