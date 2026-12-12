@@ -13,8 +13,8 @@ content-preserving manipulation a flag is a false positive; for frame dropping,
 which the paper treats as tampering, an unflagged copy is a miss.
 
 Usage:
-  ai-service/.venv/bin/python experiments/robustness.py [--workers N] [--limit N]
-  ai-service/.venv/bin/python experiments/robustness.py --summary
+  uv run --extra exp python experiments/robustness.py [--workers N] [--limit N]
+  uv run --extra exp python experiments/robustness.py --summary
 
 Writes experiments/robustness_results.csv (one row per clip) and prints a
 per-condition summary.

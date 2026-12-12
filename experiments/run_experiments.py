@@ -5,7 +5,7 @@ Samples 10 videos per category, computes K2A + pHash + dHash + SHA-256,
 creates 4 tampered versions, records Hamming distances to results.csv.
 
 Usage:
-  ai-service/.venv/bin/python experiments/run_experiments.py
+  uv run --extra exp python experiments/run_experiments.py
 
 Expects the 60 evaluated UCF-Crime clips under test_videos/<Category>/, one
 directory per entry in CATEGORIES; experiments/clip_manifest.csv lists them.

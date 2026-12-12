@@ -14,7 +14,7 @@ dependencies = [
 
 [project.optional-dependencies]
 exp = ["imagehash>=4.3", "matplotlib>=3.10", "pillow>=11"]
-edge = ["web3>=8"]
+edge = ["web3>=8", "onnxruntime>=1.32"]
 server = ["web3>=8", "fastapi>=0.160", "uvicorn>=0.50", "python-multipart>=0.0.20"]
 
 [dependency-groups]
@@ -42,7 +42,7 @@ addopts = "-m 'not slow and not live and not chain'"
 
 [tool.ruff]
 line-length = 100
-extend-exclude = ["ai-service", "backend", "frontend", "node_modules", "experiments"]
+extend-exclude = ["frontend", "node_modules", "experiments"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

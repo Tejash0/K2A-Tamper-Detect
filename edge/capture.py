@@ -6,8 +6,13 @@
 2. A small gray rawvideo stream (det_fps) on stdout for the detector.
 
 Timestamps are wall-clock (-use_wallclock_as_timestamps with -copyts), so the
-segment boundaries ffmpeg reports are epoch seconds. ffmpeg reports the very
-first segment's start as 0; its real start is derived from its decoded length.
+segment boundaries ffmpeg reports are epoch seconds. A file source is the
+exception: wall-clock stamps would leave -re nothing to pace by (the whole file
+is read at once), so it is paced on its own timestamps, shifted to start at 0
+(no -copyts), and the arrival time of its first detector frame is added to what
+ffmpeg reports, which keeps segments and detector frames on one clock.
+ffmpeg reports the very first segment's start as 0; its real start is derived
+from its decoded length.
 
 Every thread here ends when ffmpeg exits: stdout reaches EOF, and the FIFO
 reader gets an end marker written by run() after ffmpeg is reaped. The FIFO is
@@ -53,7 +58,7 @@ def input_args(source: str, fps: int, size: tuple[int, int]) -> list[str]:
             target,
         ]
     if kind == "file":
-        return ["-re", *clock, "-i", target]
+        return ["-re", "-i", target]  # paced on its own timestamps; Capture adds the start time
     if kind == "lavfi":
         return ["-re", *clock, "-f", "lavfi", "-i", target]
     raise ValueError(f"unknown source {source!r}; use v4l2:, file: or lavfi:")
@@ -78,6 +83,8 @@ class Capture:
         self._runs = 0
         self.fifo = os.path.join(workdir, "segments.fifo")
         self.log = os.path.join(workdir, "ffmpeg.log")  # a file, not a pipe: it can never fill up
+        self._file = source.startswith("file:")
+        self._t0: float | None = 0.0  # added to ffmpeg's times; a file run's first-frame time
         self.proc: subprocess.Popen | None = None
 
     def command(self) -> list[str]:
@@ -91,10 +98,10 @@ class Capture:
             "-y",
             *limit,
             *input_args(self.source, self.fps, self.size),
-            "-copyts",
+            *([] if self._file else ["-copyts"]),  # a file's times are shifted to start at 0
             # recording output
             "-map",
-            "0:v",
+            "0:v:0",  # the first video stream only: files and RTSP can carry thumbnails
             "-an",
             "-c:v",
             "libx264",
@@ -125,7 +132,7 @@ class Capture:
             os.path.join(self.run_dir, "seg_%08d.mp4"),
             # detector output
             "-map",
-            "0:v",
+            "0:v:0",  # the first video stream only: files and RTSP can carry thumbnails
             "-vf",
             f"fps={self.det_fps},scale={w}:{h},format=gray",
             "-f",
@@ -162,6 +169,7 @@ class Capture:
         Every segment of this run is announced through on_segment before run returns.
         """
         self._prepare_run()
+        self._t0 = None if self._file else 0.0  # a file run: set by its first detector frame
         fifo_fd = os.open(self.fifo, os.O_RDWR)
         readers: list[threading.Thread] = []
         try:
@@ -205,11 +213,12 @@ class Capture:
                 if line == _END:
                     return
                 name, start, end = line.rsplit(",", 2)
+                t0 = self._t0 if self._t0 is not None else time.time()  # no frame yet: now
                 on_segment(
                     Closed(
                         os.path.join(self.run_dir, name),
-                        None if first else float(start),
-                        float(end),
+                        None if first else float(start) + t0,
+                        float(end) + t0,
                     )
                 )
                 first = False
@@ -222,7 +231,10 @@ class Capture:
         while chunk := stream.read(size):
             if len(chunk) < size:
                 return  # ffmpeg ended mid-frame
-            on_frame(time.time(), np.frombuffer(chunk, np.uint8).reshape(h, w))
+            t = time.time()
+            if self._t0 is None:
+                self._t0 = t  # a file's first frame has time 0
+            on_frame(t, np.frombuffer(chunk, np.uint8).reshape(h, w))
 
 
 class LatestFrame:

@@ -5,8 +5,7 @@ Reads experiments/results.csv and saves 4 publication-quality PNG figures
 to docs/res/.
 
 Usage:
-  /home/moksh/Coding/K2A/code/ai-service/.venv/bin/python \
-    experiments/generate_figures.py
+  uv run --extra exp python experiments/generate_figures.py
 """
 
 import os, csv, sys

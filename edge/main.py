@@ -31,7 +31,7 @@ from k2a import hash_v2, record
 from k2a.video import VideoError
 
 from .capture import Capture, Closed, LatestFrame
-from .detect import EventTimeline, Motion
+from .detect import EventTimeline, Motion, Person
 from .logbook import ClockError, Logbook
 from .segments import describe
 
@@ -65,7 +65,8 @@ class Config:
     seal_rows: int = 60  # 10 minutes at 10 s per row
     mirror: str = ""  # JSONL copy of the logbook on a second drive; "" = off
     retention_gb: float = 20.0
-    detector: str = "motion"  # motion | none
+    detector: str = "motion"  # motion | person | none
+    person_model: str = "models/yolov8n-320.onnx"  # ONNX model for detector = "person"
     require_ntp: bool = True
     duration_s: float = 0.0  # stop after this many seconds of input (tests); 0 = run forever
     chain: dict = field(default_factory=dict)  # rpc_url, contract, key_env
@@ -116,6 +117,15 @@ class Agent:
             cfg.seal_rows,
             cfg.mirror or None,
         )
+        # Built here so a bad setting or a missing model stops the start, not the detector later.
+        if cfg.detector == "motion":
+            self.detector = Motion()
+        elif cfg.detector == "person":
+            self.detector = Person(cfg.person_model)
+        elif cfg.detector == "none":
+            self.detector = None
+        else:
+            raise ValueError(f"detector must be motion, person or none, not {cfg.detector!r}")
         self.timeline = EventTimeline()
         self.frames = LatestFrame()
         self.closed: queue.Queue[Closed | RunDone | None] = queue.Queue()
@@ -141,7 +151,7 @@ class Agent:
     # --- threads ------------------------------------------------------------------
 
     def _detect(self) -> None:
-        det = Motion() if self.cfg.detector == "motion" else None
+        det = self.detector
         try:
             while (item := self.frames.take()) is not None:
                 t, frame = item
@@ -250,6 +260,7 @@ class Agent:
             cfg.data_dir,
             fps=cfg.fps,
             size=(cfg.width, cfg.height),
+            det_size=self.detector.size if self.detector else Motion.size,
             duration_s=cfg.duration_s or None,
         )
         self._reconcile(cap)

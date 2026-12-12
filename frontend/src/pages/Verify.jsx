@@ -1,443 +1,152 @@
-import { useState, useRef } from "react";
-import axios from "axios";
+import { useState } from 'react'
+import { getJSON, short, fmtMs, fmtS } from '../api'
 
-function Verify() {
-  const [file, setFile] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState(null);
-  const [hash, setHash] = useState(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const fileInputRef = useRef(null);
+const VERDICT = {
+  exact: ['Exact match', 'The file is byte-for-byte a recorded segment.'],
+  content_match: [
+    'Content match',
+    'The bytes differ, but the perceptual hash is within the match threshold of one recorded segment (for example, a re-encode).',
+  ],
+  ambiguous: ['Ambiguous', 'More than one segment is about equally close; narrow it with a camera or time range.'],
+  no_match: ['No match', 'Nothing recorded is close enough to this file.'],
+}
 
-  const calculateHash = async (file) => {
-    const buffer = await file.arrayBuffer();
-    const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    const hashHex = hashArray
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    return "0x" + hashHex;
-  };
+const TRUST = {
+  sealed: ['Sealed on-chain', 'bg-green-100 text-green-900'],
+  signed: ['Signed by the camera, not sealed yet', 'bg-amber-100 text-amber-900'],
+  unknown: ['Not proven', 'bg-slate-200 text-slate-800'],
+}
 
-  const processFile = async (selectedFile) => {
-    setFile(selectedFile);
-    setResult(null);
-    setError(null);
-    try {
-      const calculatedHash = await calculateHash(selectedFile);
-      setHash(calculatedHash);
-    } catch (err) {
-      console.error("Hash calculation error:", err);
+const toMs = (v) => (v ? String(new Date(v).getTime()) : null)
+
+export default function Verify() {
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  async function submit(ev) {
+    ev.preventDefault()
+    const f = new FormData(ev.currentTarget)
+    const body = new FormData()
+    body.append('file', f.get('file'))
+    const camera = f.get('camera').trim()
+    if (camera) body.append('camera', camera)
+    for (const k of ['from_ms', 'to_ms']) {
+      const ms = toMs(f.get(k))
+      if (ms) body.append(k, ms)
     }
-  };
-
-  const handleFileChange = (e) => {
-    const selectedFile = e.target.files[0];
-    if (selectedFile) processFile(selectedFile);
-  };
-
-  const handleDragOver = (e) => {
-    e.preventDefault();
-    setIsDragging(true);
-  };
-  const handleDragLeave = (e) => {
-    e.preventDefault();
-    setIsDragging(false);
-  };
-  const handleDrop = (e) => {
-    e.preventDefault();
-    setIsDragging(false);
-    const droppedFile = e.dataTransfer.files[0];
-    if (droppedFile) processFile(droppedFile);
-  };
-
-  const handleVerify = async () => {
-    if (!file) {
-      setError("Please select a file to verify");
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    setResult(null);
+    setBusy(true)
+    setError(null)
+    setResult(null)
     try {
-      const formData = new FormData();
-      formData.append("video", file);
-      const response = await axios.post("/api/verify", formData, {
-        headers: { "Content-Type": "multipart/form-data" },
-      });
-      setResult(response.data);
-    } catch (err) {
-      setError(err.response?.data?.error || err.message);
+      setResult(await getJSON('/api/verify', { method: 'POST', body }))
+    } catch (e) {
+      setError(e.message)
     } finally {
-      setLoading(false);
+      setBusy(false)
     }
-  };
-
-  const handleReset = () => {
-    setFile(null);
-    setHash(null);
-    setResult(null);
-    setError(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  };
-
-  const isZeroHash = (h) => !h || h === "0x" + "0".repeat(64);
-  const truncateHash = (h) => {
-    if (isZeroHash(h)) return null;
-    return `${h.slice(0, 14)}...${h.slice(-10)}`;
-  };
-
-  // A K2A hash carries only 64 significant bits, held in the LOW end of a
-  // 256-bit bytes32 field, so the leading 48 hex characters are zero for every
-  // K2A hash that will ever exist. Front-truncating one therefore always
-  // rendered "0x000000000000...0000000000" and hid the actual value. Show the
-  // significant 16 hex characters instead, and the set-bit count with them,
-  // because a low count is itself meaningful (entropy collapse on dark
-  // footage).
-  const formatK2a = (h) => {
-    if (!h) return null;
-    const significant = h.slice(-16);
-    const setBits = BigInt(h)
-      .toString(2)
-      .split("")
-      .filter((b) => b === "1").length;
-    return `0x${significant}  (${setBits}/64 bits set)`;
-  };
-
-  const hasDualHash = (evidence) =>
-    evidence &&
-    !isZeroHash(evidence.reportHash) &&
-    !isZeroHash(evidence.videoHash);
+  }
 
   return (
-    <div className="max-w-2xl mx-auto">
-      <h1 className="text-2xl font-bold text-gray-900 mb-6">Verify Evidence</h1>
-
-      {/* Drop Zone */}
-      <div
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-        onClick={() => fileInputRef.current?.click()}
-        className={`border-2 border-dashed rounded-lg p-12 text-center cursor-pointer transition-colors
-          ${
-            isDragging
-              ? "border-blue-500 bg-blue-50"
-              : file
-              ? "border-green-500 bg-green-50"
-              : "border-gray-300 hover:border-gray-400 bg-white"
-          }`}
-      >
-        <input
-          type="file"
-          ref={fileInputRef}
-          onChange={handleFileChange}
-          accept="video/*,.mp4,.avi,.mov,.mkv"
-          className="hidden"
-        />
-        {file ? (
-          <div>
-            <svg
-              className="mx-auto h-12 w-12 text-green-500"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-            <p className="mt-2 text-sm font-medium text-gray-900">
-              {file.name}
-            </p>
-            <p className="text-xs text-gray-500">
-              ({(file.size / 1024 / 1024).toFixed(2)} MB)
-            </p>
-          </div>
-        ) : (
-          <div>
-            <svg
-              className="mx-auto h-12 w-12 text-gray-400"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
-              />
-            </svg>
-            <p className="mt-2 text-sm text-gray-600">
-              <span className="font-semibold">Click to upload</span> or drag and
-              drop
-            </p>
-            <p className="text-xs text-gray-500">
-              Video files (MP4, AVI, MOV, MKV)
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* Hash Preview */}
-      {hash && (
-        <div className="mt-4 p-4 bg-gray-50 rounded-lg">
-          <label className="block text-sm font-medium text-gray-700 mb-1">
-            File SHA-256 Hash
-          </label>
-          <code className="block text-xs text-gray-600 break-all">{hash}</code>
-          <p className="text-xs text-gray-400 mt-1">
-            K2A perceptual hash is computed server-side on video frames — result
-            shown after verification.
-          </p>
-        </div>
-      )}
-
-      {/* Action Buttons */}
-      <div className="mt-6 flex space-x-4">
+    <section>
+      <h1 className="text-xl font-semibold mb-4">Verify a video</h1>
+      <form onSubmit={submit} className="bg-white rounded-md shadow-sm p-4 grid gap-4 sm:grid-cols-2">
+        <label className="sm:col-span-2 text-sm">
+          Video file
+          <input name="file" type="file" accept="video/*" required className="block mt-1" />
+        </label>
+        <label className="text-sm">
+          Camera (optional): name or 0x id
+          <input name="camera" type="text" className="block mt-1 w-full border rounded px-2 py-1" />
+        </label>
+        <span />
+        <label className="text-sm">
+          Recorded after (optional)
+          <input name="from_ms" type="datetime-local" className="block mt-1 border rounded px-2 py-1" />
+        </label>
+        <label className="text-sm">
+          Recorded before (optional)
+          <input name="to_ms" type="datetime-local" className="block mt-1 border rounded px-2 py-1" />
+        </label>
         <button
-          onClick={handleVerify}
-          disabled={loading || !file}
-          className="flex-1 py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={busy}
+          className="sm:col-span-2 justify-self-start bg-slate-800 text-white rounded px-4 py-2 disabled:opacity-50"
         >
-          {loading ? "Verifying..." : "Verify on Blockchain"}
+          {busy ? 'Verifying…' : 'Verify'}
         </button>
-        <button
-          onClick={handleReset}
-          className="px-4 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"
-        >
-          Reset
-        </button>
-      </div>
+      </form>
 
-      {/* Error */}
       {error && (
-        <div className="mt-6 bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded">
+        <p role="alert" className="mt-4 text-red-700">
           {error}
-        </div>
+        </p>
       )}
+      {result && <Result r={result} />}
+    </section>
+  )
+}
 
-      {/* Verification Result */}
-      {result && (
-        <div
-          className={`mt-6 border rounded-lg p-6 ${
-            result.verified
-              ? "bg-green-50 border-green-400"
-              : "bg-red-50 border-red-400"
-          }`}
-        >
-          {/* Status Banner */}
-          <div className="flex items-center mb-4">
-            {result.verified ? (
+function Result({ r }) {
+  const [title, explain] = VERDICT[r.verdict] ?? [r.verdict, '']
+  const [trust, trustCls] = TRUST[r.trust] ?? [r.trust, '']
+  const m = r.match
+  return (
+    <div className="mt-6 bg-white rounded-md shadow-sm p-4 space-y-3 text-sm" aria-live="polite">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        {m && <span className={`rounded px-2 py-0.5 ${trustCls}`}>{trust}</span>}
+        {r.pq_signature && <span>Camera signature: {r.pq_signature}</span>}
+      </div>
+      <p className="text-slate-600">{explain}</p>
+      {r.notes.map((n) => (
+        <p key={n} className={n.startsWith('TAMPER') ? 'text-red-700 font-semibold' : 'text-slate-700'}>
+          {n}
+        </p>
+      ))}
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+        <dt className="text-slate-500">File sha256</dt>
+        <dd className="font-mono break-all">{r.file.sha256}</dd>
+        <dt className="text-slate-500">Frames / duration</dt>
+        <dd>
+          {r.file.frames ?? '-'} / {r.file.duration_s ?? '-'} s
+        </dd>
+        <dt className="text-slate-500">Segments compared</dt>
+        <dd>{r.candidates_checked}</dd>
+        {m && (
+          <>
+            <dt className="text-slate-500">Camera / segment</dt>
+            <dd>
+              <span className="font-mono">{short(m.camera)}</span> #{m.seq} ({m.source})
+            </dd>
+            <dt className="text-slate-500">Hash distance</dt>
+            <dd>{m.distance ?? '-'} bits</dd>
+            <dt className="text-slate-500">Recorded</dt>
+            <dd>
+              {fmtMs(m.start_ms)} to {fmtMs(m.end_ms)}
+            </dd>
+            {m.batch_no != null && (
               <>
-                <svg
-                  className="h-8 w-8 text-green-500 mr-3"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                  />
-                </svg>
-                <div>
-                  <h2 className="text-lg font-bold text-green-800">VERIFIED</h2>
-                  <p className="text-sm text-green-600">
-                    Evidence found on blockchain
-                  </p>
-                </div>
-                {hasDualHash(result.evidence) && (
-                  <span className="ml-auto inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800 border border-indigo-300">
-                    Dual-Hash Verified
-                  </span>
-                )}
-              </>
-            ) : (
-              <>
-                <svg
-                  className="h-8 w-8 text-red-500 mr-3"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z"
-                  />
-                </svg>
-                <div>
-                  <h2 className="text-lg font-bold text-red-800">NOT FOUND</h2>
-                  <p className="text-sm text-red-600">
-                    {result.message || "Evidence not found on blockchain"}
-                  </p>
-                </div>
+                <dt className="text-slate-500">Sealed</dt>
+                <dd>
+                  batch {m.batch_no} at {fmtS(m.sealed_at)} ({m.seal_delay_s} s after recording)
+                </dd>
               </>
             )}
-          </div>
-
-          {/* Evidence Details */}
-          {result.verified && result.evidence && (
-            <dl className="space-y-2 border-t border-green-200 pt-4">
-              <div>
-                <dt className="text-sm font-medium text-gray-500">
-                  Video Hash (SHA-256)
-                </dt>
-                <dd className="text-sm text-gray-900 break-all">
-                  <code>{result.evidence.videoHash}</code>
-                </dd>
-              </div>
-              {!isZeroHash(result.evidence.perceptualHash) && (
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">
-                    K2A Hash (stored on-chain)
-                  </dt>
-                  <dd className="text-sm text-gray-900 break-all">
-                    <code>{formatK2a(result.evidence.perceptualHash)}</code>
-                  </dd>
-                </div>
-              )}
-              {result.k2a_verdict && (
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">
-                    K2A Content Verdict
-                  </dt>
-                  {/* Three-state, not two. Rendering no_perceptual_hash as
-                      "Content Modified" accused an untampered file of tampering
-                      whenever the AI service was unreachable. */}
-                  <dd
-                    className={`text-sm font-semibold ${
-                      result.k2a_verdict === "content_authentic"
-                        ? "text-green-700"
-                        : result.k2a_verdict === "content_modified"
-                        ? "text-red-700"
-                        : "text-gray-600"
-                    }`}
-                  >
-                    {result.k2a_verdict === "content_authentic"
-                      ? "Content Authentic"
-                      : result.k2a_verdict === "content_modified"
-                      ? "Content Modified"
-                      : "Not checked — no perceptual hash available"}
-                    {result.k2a_hamming_distance != null && (
-                      <span className="ml-2 font-normal text-gray-500">
-                        ({result.k2a_hamming_distance} bit
-                        {result.k2a_hamming_distance !== 1 ? "s" : ""}{" "}
-                        difference)
-                      </span>
-                    )}
-                  </dd>
-                </div>
-              )}
-              {!isZeroHash(result.evidence.reportHash) && (
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">
-                    Forensic Report Hash
-                  </dt>
-                  <dd className="text-sm text-gray-900 break-all">
-                    <code>{truncateHash(result.evidence.reportHash)}</code>
-                  </dd>
-                  <dd className="text-xs text-gray-500 mt-1">
-                    SHA-256 of AI-generated forensic report, stored on-chain for
-                    provenance
-                  </dd>
-                </div>
-              )}
-              <div>
-                <dt className="text-sm font-medium text-gray-500">Camera ID</dt>
-                <dd className="text-sm text-gray-900">
-                  {result.evidence.cameraId}
-                </dd>
-              </div>
-              {result.evidence.eventType && (
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">
-                    Event Type
-                  </dt>
-                  <dd className="text-sm text-gray-900 capitalize">
-                    {result.evidence.eventType}
-                  </dd>
-                </div>
-              )}
-              {result.evidence.confidenceScore > 0 && (
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">
-                    Detection Confidence
-                  </dt>
-                  <dd className="text-sm text-gray-900">
-                    {(result.evidence.confidenceScore / 100).toFixed(1)}%
-                  </dd>
-                </div>
-              )}
-              {result.evidence.aiModelVersion && (
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">
-                    AI Model
-                  </dt>
-                  <dd className="text-sm text-gray-900">
-                    {result.evidence.aiModelVersion}
-                  </dd>
-                </div>
-              )}
-              <div>
-                <dt className="text-sm font-medium text-gray-500">
-                  Recorded At
-                </dt>
-                <dd className="text-sm text-gray-900">
-                  {new Date(result.evidence.timestamp * 1000).toLocaleString()}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-sm font-medium text-gray-500">
-                  Block Number
-                </dt>
-                <dd className="text-sm text-gray-900">
-                  {result.evidence.blockNumber}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-sm font-medium text-gray-500">
-                  Uploader Address
-                </dt>
-                <dd className="text-sm text-gray-900 break-all">
-                  <code>{result.evidence.uploader}</code>
-                </dd>
-              </div>
-              {result.source && (
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">
-                    Verification Source
-                  </dt>
-                  <dd className="text-sm text-gray-900">{result.source}</dd>
-                </div>
-              )}
-            </dl>
-          )}
-
-          {/* Hash for not found */}
-          {!result.verified && result.videoHash && (
-            <div className="border-t border-red-200 pt-4">
-              <dt className="text-sm font-medium text-gray-500">
-                Searched Hash
-              </dt>
-              <dd className="text-sm text-gray-900 break-all">
-                <code>{result.videoHash}</code>
-              </dd>
-            </div>
-          )}
+          </>
+        )}
+      </dl>
+      {r.alternatives.length > 0 && (
+        <div>
+          <h3 className="font-semibold">Other close segments</h3>
+          <ul>
+            {r.alternatives.map((a) => (
+              <li key={`${a.camera}-${a.seq}-${a.source}`}>
+                <span className="font-mono">{short(a.camera)}</span> #{a.seq}: {a.distance ?? '-'} bits ({a.source})
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </div>
-  );
+  )
 }
-
-export default Verify;

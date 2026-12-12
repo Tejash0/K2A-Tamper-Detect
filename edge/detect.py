@@ -10,6 +10,7 @@ import bisect
 import threading
 from typing import Protocol
 
+import cv2
 import numpy as np
 
 from k2a.record import EVENT_NONE, EVENT_SEEN, EVENT_UNKNOWN
@@ -17,6 +18,7 @@ from k2a.record import EVENT_NONE, EVENT_SEEN, EVENT_UNKNOWN
 
 class Detector(Protocol):
     name: str
+    size: tuple[int, int]  # (width, height) of the gray frames it wants
 
     def observe(self, frame: np.ndarray) -> bool: ...
 
@@ -29,6 +31,7 @@ class Motion:
     """
 
     name = "motion"
+    size = (160, 90)
 
     def __init__(self, pixel_delta: int = 25, min_fraction: float = 0.01):
         self.pixel_delta, self.min_fraction = pixel_delta, min_fraction
@@ -40,6 +43,36 @@ class Motion:
         if prev is None or prev.shape != cur.shape:
             return False
         return float((np.abs(cur - prev) > self.pixel_delta).mean()) >= self.min_fraction
+
+
+class Person:
+    """Fires when a YOLOv8 ONNX model (COCO class 0) sees a person with score >= min_score.
+
+    The frame is gray, so it is copied to three channels; only a yes/no is
+    needed, so the highest person score decides and no box filtering is done.
+    """
+
+    name = "person"
+    size = (320, 180)
+
+    def __init__(self, model_path: str, min_score: float = 0.5):
+        import onnxruntime as ort  # only this detector needs it (the edge extra)
+
+        self._sess = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        inp = self._sess.get_inputs()[0]
+        self._input, (self._h, self._w) = inp.name, inp.shape[2:]
+        self.min_score = min_score
+
+    def observe(self, frame: np.ndarray) -> bool:
+        h, w = frame.shape
+        s = min(self._w / w, self._h / h)
+        nw, nh = round(w * s), round(h * s)
+        canvas = np.full((self._h, self._w), 114, np.uint8)  # YOLO's letterbox gray
+        top, left = (self._h - nh) // 2, (self._w - nw) // 2
+        canvas[top : top + nh, left : left + nw] = cv2.resize(frame, (nw, nh))
+        x = np.repeat(canvas[None, None].astype(np.float32) / 255.0, 3, axis=1)
+        out = self._sess.run(None, {self._input: x})[0]  # (1, 4 + classes, boxes)
+        return float(out[0, 4].max()) >= self.min_score
 
 
 FIRST_FRAME_SLACK_S = 0.5  # the first detector frame trails the first recorded frame slightly

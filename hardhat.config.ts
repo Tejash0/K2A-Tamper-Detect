@@ -2,13 +2,10 @@ import { HardhatUserConfig } from "hardhat/config";
 import "@nomicfoundation/hardhat-toolbox";
 import "dotenv/config";
 
-const DEPLOYER_PRIVATE_KEY = process.env.DEPLOYER_PRIVATE_KEY || "";
-
-// Amoy deliberately does NOT fall back to DEPLOYER_PRIVATE_KEY. dev.sh writes
-// Hardhat's deterministic account #0 there for local work, and that key is
-// public. logEvidence() is onlyOwner over an immutable owner with no transfer
-// function, so deploying publicly with it would let anyone write evidence to
-// the contract, permanently.
+// Amoy has its own key; local deploys use the node's built-in accounts, whose keys
+// are public. logEvidence() is onlyOwner over an immutable owner with no transfer
+// function, so deploying publicly with a public key would let anyone write evidence
+// to the contract, permanently.
 const AMOY_DEPLOYER_PRIVATE_KEY = process.env.AMOY_DEPLOYER_PRIVATE_KEY || "";
 
 // rpc-amoy.polygon.technology no longer resolves.

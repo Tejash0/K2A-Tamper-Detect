@@ -4,7 +4,9 @@ retention. Segment files are short real MP4s so the hashing path is exercised to
 import os
 import shutil
 import subprocess
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from edge.capture import Capture, Closed
@@ -183,3 +185,14 @@ def test_clock_step_during_the_first_segment_is_caught(tmp_path, clip, monkeypat
     monkeypatch.setattr("edge.main.time.time", lambda: real() - 30)
     with pytest.raises(ClockError):
         a._process_one(Closed(segment(clip, tmp_path / "in"), 1_000.0, 1_002.0))
+
+
+def test_alerts_carry_the_detector_name(tmp_path):
+    a = agent(tmp_path)
+    a.detector = SimpleNamespace(name="person", observe=lambda frame: True)
+    sent = []
+    a.backup = SimpleNamespace(alert=lambda t, kind: sent.append((t, kind)))
+    a.frames.put(1.0, np.zeros((90, 160), np.uint8))
+    a.frames.close()
+    a._detect()
+    assert sent == [(1.0, "person")]

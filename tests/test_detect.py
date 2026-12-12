@@ -1,8 +1,13 @@
+import os
 import threading
 
+import cv2
 import numpy as np
+import pytest
+from conftest import ROOT, clip_path
 
-from edge.detect import EventTimeline, Motion
+from edge.detect import EventTimeline, Motion, Person
+from edge.main import Agent, Config
 from k2a.record import EVENT_NONE, EVENT_SEEN, EVENT_UNKNOWN
 
 
@@ -64,3 +69,31 @@ def test_hits_stay_ordered_when_the_clock_is_nudged_back():
     tl.record(1004.0, hit=True)  # clock stepped back 1 s
     tl.record(1010.0, hit=False)
     assert tl.flag(1003.5, 1004.5) == EVENT_SEEN
+
+
+MODEL = os.path.join(ROOT, "models", "yolov8n-320.onnx")
+
+
+def _gray_frame(path: str, index: int) -> np.ndarray:
+    cap = cv2.VideoCapture(path)
+    cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+    ok, frame = cap.read()
+    cap.release()
+    assert ok, f"cannot read frame {index} of {path}"
+    return cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), Person.size)
+
+
+def test_person_detector_on_real_footage(require_clip):
+    pytest.importorskip("onnxruntime")
+    clip = require_clip(clip_path("Shoplifting", "Shoplifting003_x264.mp4"))
+    p = Person(MODEL)
+    # Scores measured 2026-12-12: frame 0 = 0.008 (empty aisle), frame 360 = 0.779.
+    assert not p.observe(_gray_frame(clip, 0))
+    assert p.observe(_gray_frame(clip, 360))
+    assert not p.observe(np.full(Person.size[::-1], 30, np.uint8))  # dark, empty frame
+
+
+def test_unknown_detector_name_stops_the_start(tmp_path):
+    cfg = Config(camera="c", source="lavfi:x", data_dir=str(tmp_path), detector="persn")
+    with pytest.raises(ValueError, match="detector must be"):
+        Agent(cfg)

@@ -27,11 +27,10 @@ deviation, so it is unchanged by any rescaling of the distance axis. d' is
 therefore the like-for-like comparison; the raw bit counts are not.
 
 Usage:
-  ai-service/.venv/bin/python experiments/discriminability.py
+  uv run --extra exp python experiments/discriminability.py
 """
 
 import os
-import sys
 import csv
 import math
 import itertools
@@ -42,7 +41,6 @@ import imagehash
 from PIL import Image
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(REPO_ROOT, "ai-service"))
 
 RESULTS_CSV = os.path.join(REPO_ROOT, "experiments", "results.csv")
 TEST_VIDEOS = os.path.join(REPO_ROOT, "test_videos")

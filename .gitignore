@@ -32,31 +32,11 @@ ignition/deployments/*
 # needs.
 !ignition/deployments/chain-80002/artifacts/
 
-# Backend
-backend/node_modules/
-backend/.env
-backend/database/*.db
-backend/database/*.db-shm
-backend/database/*.db-wal
-backend/uploads/*
-!backend/uploads/.gitkeep
-backend/videos/*.mp4
-backend/videos/*.avi
-backend/videos/*.mkv
-backend/videos/*.mov
-
 # Frontend
 frontend/node_modules/
 frontend/dist/
 
-# AI Service
-ai-service/venv/
-ai-service/.venv/
-ai-service/.env
-ai-service/recordings/*.mp4
-ai-service/__pycache__/
-ai-service/app/__pycache__/
-ai-service/app/**/__pycache__/
+# Python
 *.pyc
 
 # Cloud storage (runtime clips)

@@ -10,7 +10,8 @@ height = 720
 seal_rows = 60                    # rows per on-chain batch: 6 = 1 min, 60 = 10 min, 360 = 1 h
 mirror = ""                       # JSONL copy of the logbook on a second drive, "" = off
 retention_gb = 20                 # delete oldest sealed, event-free video beyond this
-detector = "motion"               # motion | none
+detector = "motion"               # motion | person | none
+person_model = "models/yolov8n-320.onnx"   # YOLOv8n ONNX (320 px) used by detector = "person"
 require_ntp = true                # refuse to timestamp evidence with an unsynchronised clock
 
 [chain]                           # omit this table to record locally without sealing

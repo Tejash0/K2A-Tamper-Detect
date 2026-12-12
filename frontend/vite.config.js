@@ -6,10 +6,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': {
-        target: 'http://localhost:5000',
-        changeOrigin: true
-      }
-    }
-  }
+      // K2A verification server (server.example.toml port); ws for /api/live
+      '/api': { target: 'http://127.0.0.1:8600', ws: true },
+    },
+  },
 })
