@@ -21,9 +21,7 @@ from PIL import Image
 
 # ── path setup ────────────────────────────────────────────────────────────────
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(REPO_ROOT, "ai-service"))
-
-from app.utils.k2a_hash import (
+from k2a.hash_v1 import (
     compute_video_k2a_hash,
     k2a_hamming_distance,
     K2AHashError,

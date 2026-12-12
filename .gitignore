@@ -76,3 +76,7 @@ docs/paper/*.synctex.gz
 
 # Local dev service logs written by dev.sh
 .dev/
+
+# Cached experiment encodes
+experiments/.cache/
+.venv/

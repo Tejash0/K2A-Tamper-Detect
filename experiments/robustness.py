@@ -43,7 +43,7 @@ from run_experiments import (  # noqa: E402
     mean_frame_hash_distance,
     phash_frames,
 )
-from app.utils.k2a_hash import compute_video_k2a_hash, k2a_hamming_distance  # noqa: E402
+from k2a.hash_v1 import compute_video_k2a_hash, k2a_hamming_distance  # noqa: E402
 
 RESULTS_CSV = os.path.join(REPO_ROOT, "experiments", "robustness_results.csv")
 THRESHOLD = 8
