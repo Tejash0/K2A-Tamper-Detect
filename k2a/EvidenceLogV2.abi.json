@@ -1,0 +1,755 @@
+[
+ {
+  "inputs": [],
+  "stateMutability": "nonpayable",
+  "type": "constructor"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint64",
+    "name": "expected",
+    "type": "uint64"
+   },
+   {
+    "internalType": "uint64",
+    "name": "got",
+    "type": "uint64"
+   }
+  ],
+  "name": "BadBatchNo",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint256",
+    "name": "index",
+    "type": "uint256"
+   },
+   {
+    "internalType": "uint8",
+    "name": "flag",
+    "type": "uint8"
+   }
+  ],
+  "name": "BadEventFlag",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint256",
+    "name": "index",
+    "type": "uint256"
+   },
+   {
+    "internalType": "uint64",
+    "name": "expected",
+    "type": "uint64"
+   },
+   {
+    "internalType": "uint64",
+    "name": "got",
+    "type": "uint64"
+   }
+  ],
+  "name": "BadSeq",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   }
+  ],
+  "name": "CameraAlreadyRegistered",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   }
+  ],
+  "name": "CameraInactive",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "EmptyBatch",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint64",
+    "name": "endMs",
+    "type": "uint64"
+   },
+   {
+    "internalType": "uint256",
+    "name": "limit",
+    "type": "uint256"
+   }
+  ],
+  "name": "FromTheFuture",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint64",
+    "name": "lastEndMs",
+    "type": "uint64"
+   },
+   {
+    "internalType": "uint64",
+    "name": "toMs",
+    "type": "uint64"
+   }
+  ],
+  "name": "GapNotForward",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "NoTimeReference",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "NotAdmin",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "NotSubmitter",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint256",
+    "name": "index",
+    "type": "uint256"
+   },
+   {
+    "internalType": "uint64",
+    "name": "expected",
+    "type": "uint64"
+   },
+   {
+    "internalType": "uint64",
+    "name": "got",
+    "type": "uint64"
+   }
+  ],
+  "name": "TimeDiscontinuity",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint256",
+    "name": "count",
+    "type": "uint256"
+   }
+  ],
+  "name": "TooManyRows",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   }
+  ],
+  "name": "UnknownCamera",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ZeroCameraId",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint256",
+    "name": "index",
+    "type": "uint256"
+   }
+  ],
+  "name": "ZeroDuration",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ZeroPqKeyHash",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ZeroPqSigHash",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint256",
+    "name": "index",
+    "type": "uint256"
+   }
+  ],
+  "name": "ZeroSha256",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ZeroSubmitter",
+  "type": "error"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "indexed": true,
+    "internalType": "uint64",
+    "name": "batchNo",
+    "type": "uint64"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes32",
+    "name": "root",
+    "type": "bytes32"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes32",
+    "name": "pqSigHash",
+    "type": "bytes32"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes32",
+    "name": "swVersion",
+    "type": "bytes32"
+   },
+   {
+    "components": [
+     {
+      "internalType": "uint64",
+      "name": "seq",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint64",
+      "name": "startMs",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint32",
+      "name": "durationMs",
+      "type": "uint32"
+     },
+     {
+      "internalType": "uint8",
+      "name": "eventFlag",
+      "type": "uint8"
+     },
+     {
+      "internalType": "bytes32",
+      "name": "sha256",
+      "type": "bytes32"
+     },
+     {
+      "internalType": "bytes32",
+      "name": "k2a",
+      "type": "bytes32"
+     }
+    ],
+    "indexed": false,
+    "internalType": "struct EvidenceLogV2.Row[]",
+    "name": "rows",
+    "type": "tuple[]"
+   }
+  ],
+  "name": "BatchSealed",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "indexed": false,
+    "internalType": "bool",
+    "name": "active",
+    "type": "bool"
+   }
+  ],
+  "name": "CameraActiveSet",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes32",
+    "name": "pqKeyHash",
+    "type": "bytes32"
+   },
+   {
+    "indexed": false,
+    "internalType": "address",
+    "name": "submitter",
+    "type": "address"
+   }
+  ],
+  "name": "CameraRegistered",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "indexed": false,
+    "internalType": "uint64",
+    "name": "afterSeq",
+    "type": "uint64"
+   },
+   {
+    "indexed": false,
+    "internalType": "uint64",
+    "name": "fromMs",
+    "type": "uint64"
+   },
+   {
+    "indexed": false,
+    "internalType": "uint64",
+    "name": "toMs",
+    "type": "uint64"
+   },
+   {
+    "indexed": false,
+    "internalType": "uint8",
+    "name": "reason",
+    "type": "uint8"
+   }
+  ],
+  "name": "GapDeclared",
+  "type": "event"
+ },
+ {
+  "inputs": [],
+  "name": "MAX_CLOCK_SKEW_MS",
+  "outputs": [
+   {
+    "internalType": "uint64",
+    "name": "",
+    "type": "uint64"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "MAX_ROWS",
+  "outputs": [
+   {
+    "internalType": "uint256",
+    "name": "",
+    "type": "uint256"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "admin",
+  "outputs": [
+   {
+    "internalType": "address",
+    "name": "",
+    "type": "address"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "name": "cameras",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "pqKeyHash",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "submitter",
+    "type": "address"
+   },
+   {
+    "internalType": "bool",
+    "name": "active",
+    "type": "bool"
+   },
+   {
+    "internalType": "uint64",
+    "name": "lastBatchNo",
+    "type": "uint64"
+   },
+   {
+    "internalType": "uint64",
+    "name": "lastSeq",
+    "type": "uint64"
+   },
+   {
+    "internalType": "uint64",
+    "name": "lastEndMs",
+    "type": "uint64"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "uint64",
+    "name": "toMs",
+    "type": "uint64"
+   },
+   {
+    "internalType": "uint8",
+    "name": "reason",
+    "type": "uint8"
+   }
+  ],
+  "name": "declareGap",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "uint64",
+    "name": "batchNo",
+    "type": "uint64"
+   }
+  ],
+  "name": "getBatch",
+  "outputs": [
+   {
+    "components": [
+     {
+      "internalType": "bytes32",
+      "name": "root",
+      "type": "bytes32"
+     },
+     {
+      "internalType": "uint64",
+      "name": "sealedAt",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint32",
+      "name": "rowCount",
+      "type": "uint32"
+     },
+     {
+      "internalType": "uint64",
+      "name": "firstSeq",
+      "type": "uint64"
+     }
+    ],
+    "internalType": "struct EvidenceLogV2.Batch",
+    "name": "",
+    "type": "tuple"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "components": [
+     {
+      "internalType": "uint64",
+      "name": "seq",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint64",
+      "name": "startMs",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint32",
+      "name": "durationMs",
+      "type": "uint32"
+     },
+     {
+      "internalType": "uint8",
+      "name": "eventFlag",
+      "type": "uint8"
+     },
+     {
+      "internalType": "bytes32",
+      "name": "sha256",
+      "type": "bytes32"
+     },
+     {
+      "internalType": "bytes32",
+      "name": "k2a",
+      "type": "bytes32"
+     }
+    ],
+    "internalType": "struct EvidenceLogV2.Row",
+    "name": "row",
+    "type": "tuple"
+   }
+  ],
+  "name": "leafHash",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "pure",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "bytes32",
+    "name": "pqKeyHash",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "submitter",
+    "type": "address"
+   }
+  ],
+  "name": "registerCamera",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "uint64",
+    "name": "batchNo",
+    "type": "uint64"
+   },
+   {
+    "components": [
+     {
+      "internalType": "uint64",
+      "name": "seq",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint64",
+      "name": "startMs",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint32",
+      "name": "durationMs",
+      "type": "uint32"
+     },
+     {
+      "internalType": "uint8",
+      "name": "eventFlag",
+      "type": "uint8"
+     },
+     {
+      "internalType": "bytes32",
+      "name": "sha256",
+      "type": "bytes32"
+     },
+     {
+      "internalType": "bytes32",
+      "name": "k2a",
+      "type": "bytes32"
+     }
+    ],
+    "internalType": "struct EvidenceLogV2.Row[]",
+    "name": "rows",
+    "type": "tuple[]"
+   },
+   {
+    "internalType": "bytes32",
+    "name": "pqSigHash",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "bytes32",
+    "name": "swVersion",
+    "type": "bytes32"
+   }
+  ],
+  "name": "sealBatch",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "bool",
+    "name": "active",
+    "type": "bool"
+   }
+  ],
+  "name": "setCameraActive",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "cameraId",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "uint64",
+    "name": "batchNo",
+    "type": "uint64"
+   },
+   {
+    "components": [
+     {
+      "internalType": "uint64",
+      "name": "seq",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint64",
+      "name": "startMs",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint32",
+      "name": "durationMs",
+      "type": "uint32"
+     },
+     {
+      "internalType": "uint8",
+      "name": "eventFlag",
+      "type": "uint8"
+     },
+     {
+      "internalType": "bytes32",
+      "name": "sha256",
+      "type": "bytes32"
+     },
+     {
+      "internalType": "bytes32",
+      "name": "k2a",
+      "type": "bytes32"
+     }
+    ],
+    "internalType": "struct EvidenceLogV2.Row",
+    "name": "row",
+    "type": "tuple"
+   },
+   {
+    "internalType": "bytes32[]",
+    "name": "proof",
+    "type": "bytes32[]"
+   }
+  ],
+  "name": "verifySegment",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ }
+]

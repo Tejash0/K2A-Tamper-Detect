@@ -7,10 +7,15 @@ dependencies = [
     "numpy>=2.2",
     "opencv-python-headless>=5.0",
     "av>=19.1",
+    "cryptography>=51",
+    "eth-abi>=5",
+    "eth-hash[pycryptodome]>=0.7",
 ]
 
 [project.optional-dependencies]
 exp = ["imagehash>=4.3", "matplotlib>=3.10", "pillow>=11"]
+edge = ["web3>=8"]
+server = ["web3>=8", "fastapi>=0.160", "uvicorn>=0.50", "python-multipart>=0.0.20"]
 
 [dependency-groups]
 dev = ["pytest>=9", "ruff>=0.17"]
@@ -27,8 +32,12 @@ default-groups = ["dev"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: full 60-clip reproduction (needs test_videos/)"]
-addopts = "-m 'not slow'"
+markers = [
+    "slow: full 60-clip reproduction (needs test_videos/)",
+    "live: real-time ffmpeg capture runs (about a minute)",
+    "chain: needs a local Hardhat node (npx)",
+]
+addopts = "-m 'not slow and not live and not chain'"
 
 [tool.ruff]
 line-length = 100

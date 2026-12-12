@@ -7,6 +7,8 @@
     "compile": "hardhat compile",
     "test": "hardhat test",
     "test:gas": "REPORT_GAS=true hardhat test",
+    "test:v2": "hardhat test test/EvidenceLogV2.ts",
+    "gas:v2": "hardhat run scripts/gas_v2.ts",
     "node": "hardhat node",
     "deploy:local": "hardhat ignition deploy ./ignition/modules/EvidenceLog.ts --network localhost",
     "console": "hardhat console --network localhost",

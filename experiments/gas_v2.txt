@@ -1,0 +1,9 @@
+rows          interval     gas / batch      gas / hour       gas / row
+6                1 min         119,025       7,141,500          19,837
+60              10 min         446,827       2,680,962           7,447
+360                1 h       2,337,567       2,337,567           6,493
+
+deployment gas:      973,615
+registerCamera gas:  68,927
+gas / batch is the second batch of each size (warm camera storage); gas / hour = gas / batch x 360 / rows.
+hardhat in-process network, solc 0.8.28 viaIR optimizer 200.
