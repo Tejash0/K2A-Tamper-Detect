@@ -16,13 +16,15 @@ from statistics import median
 from typing import NamedTuple
 
 from k2a import hash_v2, record
-from k2a.video import VideoError
+from k2a.video import VideoError, iter_frames
 
 # Provisional: experiments/v2_precheck.md measured re-encodes at max 5 bits and
 # unrelated dark pairs at min 19 (variant d). The final value comes from the
 # iteration-2 ROC study.
 MATCH_BITS = 12
 AMBIGUOUS_BITS = 2  # a runner-up this close to the best match makes the answer ambiguous
+MAX_FRAMES = 3000  # 300 fps over one segment; more is not camera footage
+MAX_PTS_S = 2.0**32  # about 136 years; larger frame times are crafted, not recorded
 
 
 class NotVideo(ValueError):
@@ -86,10 +88,25 @@ def sha256_file(path: str) -> str:
 
 
 def inspect(path: str) -> FileInfo:
-    """sha256 of the bytes, and the v2 digest anchored at the first decoded frame."""
+    """sha256 of the bytes, and the v2 digest of the first segment's span (from the first frame).
+
+    Decoding is bounded for untrusted uploads: only the first SEGMENT_S is read,
+    with at most MAX_FRAMES frames and sane timestamps; anything else counts as
+    "does not decode as video".
+    """
     sha = sha256_file(path)
+    pts: list[float] = []
+    bits: list[int] = []
     try:
-        pts, bits = hash_v2.frame_track(path, hash_v2.DEFAULT_VARIANT)
+        for t, gray in iter_frames(path):
+            if not -MAX_PTS_S < t < MAX_PTS_S:
+                raise VideoError(f"frame time {t} s is out of range")
+            if pts and t >= pts[0] + hash_v2.SEGMENT_S:
+                break  # the digest covers [t0, t0 + SEGMENT_S) only
+            if len(pts) == MAX_FRAMES:
+                raise VideoError(f"more than {MAX_FRAMES} frames in {hash_v2.SEGMENT_S} s")
+            pts.append(t)
+            bits.append(hash_v2.frame_bits(gray, hash_v2.DEFAULT_VARIANT))
     except VideoError:
         pts, bits = [], []
     if not pts:
@@ -165,10 +182,13 @@ def decide(
 def trust(ev: Evidence, dep: record.Deployment) -> tuple[str, str, list[str]]:
     """(trust, pq_signature, notes) for the matched row.
 
-    trust: sealed (Merkle-proven under an indexed root) | signed (backup row with a
-    valid camera signature, not sealed yet) | unknown.
-    pq_signature: valid | missing | invalid - of the batch signature when sealed,
-    else of the row signature.
+    trust: sealed (Merkle-proven under an indexed root, and the camera's ML-DSA
+    batch signature verifies and hashes to the on-chain pqSigHash) | signed
+    (row signed by the camera, seal not proven) | unknown.
+    The submitter's ECDSA key alone never makes a row sealed: it is not
+    quantum-safe, and it is not the camera.
+    pq_signature: valid | missing | invalid - of the batch signature when that
+    decides, else of the row signature.
     """
     row, cam = ev.row, bytes.fromhex(ev.camera[2:])
     if row is None:
@@ -179,28 +199,38 @@ def trust(ev: Evidence, dep: record.Deployment) -> tuple[str, str, list[str]]:
         and ev.pq_key_hash is not None
         and "0x" + record.pq_key_hash(public).hex() == ev.pq_key_hash
     )
+    notes = []
     if ev.chain_row == row and ev.batch is not None and _proven(cam, row, ev.batch):
         b = ev.batch
         if ev.batch_sig is None or not key_ok:
-            return (
-                "sealed",
-                "missing",
-                ["sealed on-chain; the camera's batch signature is not backed up"],
+            notes.append(
+                "anchored on-chain, but the camera's batch signature is not backed up,"
+                " so the seal is not proven to come from the camera"
             )
-        root = bytes.fromhex(b.root[2:])
-        if (
-            record.verify_batch(public, ev.batch_sig, dep, cam, b.batch_no, root)
+        elif (
+            record.verify_batch(public, ev.batch_sig, dep, cam, b.batch_no, _b(b.root))
             and "0x" + record.sig_hash(ev.batch_sig).hex() == b.pq_sig_hash
         ):
             return "sealed", "valid", []
-        return "sealed", "invalid", [_tamper("batch")]
+        else:
+            return "unknown", "invalid", [_TAMPER_SEAL]
     if ev.backup_row == row and ev.row_sig is not None:
         if not key_ok:
-            return "unknown", "missing", ["signed row, but the camera key is not backed up"]
+            return "unknown", "missing", notes + ["signed row, but the camera key is not backed up"]
         if record.verify_row(public, ev.row_sig, dep, cam, row):
-            return "signed", "valid", ["signed by the camera, not sealed on-chain yet"]
+            return "signed", "valid", notes or ["signed by the camera, not sealed on-chain yet"]
         return "unknown", "invalid", [_tamper("row")]
-    return "unknown", "missing", ["not proven by the chain index or a camera signature"]
+    return "unknown", "missing", notes or ["not proven by the chain index or a camera signature"]
+
+
+_TAMPER_SEAL = (
+    "TAMPER WARNING: the on-chain seal and the camera's batch signature disagree; either the"
+    " seal was not made from this camera's batch, or the server's records were altered"
+)
+
+
+def _b(h: str) -> bytes:
+    return bytes.fromhex(h[2:])
 
 
 def _tamper(what: str) -> str:

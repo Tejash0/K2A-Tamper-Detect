@@ -57,7 +57,7 @@ class Backup:
         self._alerts: deque[tuple[int, str]] = deque(maxlen=ALERT_QUEUE)
         self._last_alert = float("-inf")
 
-    def alert(self, t: float, kind: str = "motion") -> None:
+    def alert(self, t: float, kind: str) -> None:
         """Queue a detector hit at wall time t (seconds); called by the detector thread only."""
         if t - self._last_alert < ALERT_EVERY_S:
             return
@@ -71,15 +71,18 @@ class Backup:
         backoff = 1.0
         while not stop.is_set():
             self.wake.clear()  # before looking for work, so a later set is never lost
-            self._send_alerts()
             try:
                 if not registered:
                     self._register()
                     registered = True
+                if not self._send_alerts(stop):
+                    registered = False  # e.g. 401: the server lost the camera key
+                    continue  # re-register now; a server that is down backs off there
                 busy = self._step()
                 backoff = 1.0
             except Exception as e:  # server down, 409 not indexed yet, bad response: retry
                 log.warning("backup paused: %s; retry in %.0fs", e, backoff)
+                registered = False  # the server may have lost the key (rebuilt); re-send it
                 stop.wait(backoff)
                 backoff = min(backoff * 2, self.max_backoff_s)
                 continue
@@ -118,8 +121,10 @@ class Backup:
         log.info("video of segment %d backed up", seq)
         return True
 
-    def _send_alerts(self) -> None:
-        while self._alerts:
+    def _send_alerts(self, stop: threading.Event) -> bool:
+        """Send queued alerts once each; False if any was refused or could not be sent."""
+        ok = True
+        while self._alerts and not stop.is_set():
             t_ms, kind = self._alerts.popleft()
             sig = record.sign_alert(self.key, self.dep, self.cam, t_ms, kind)
             body = {
@@ -132,6 +137,8 @@ class Backup:
                 self._post_json("/api/alert", body, ALERT_TIMEOUT_S)
             except Exception as e:  # best-effort by design: a late alert is worthless
                 log.info("alert at %d dropped: %s", t_ms, e)
+                ok = False
+        return ok
 
     def _cam_hex(self) -> str:
         return "0x" + self.cam.hex()

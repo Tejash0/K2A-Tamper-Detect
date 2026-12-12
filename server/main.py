@@ -5,6 +5,8 @@ Usage:  uv run python -m server.main --config server.toml
 
 import argparse
 import logging
+import os
+import tempfile
 
 import uvicorn
 
@@ -17,7 +19,11 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     cfg = Config.load(args.config)
-    uvicorn.run(create_app(cfg), host=cfg.host, port=cfg.port)
+    app = create_app(cfg)
+    # Multipart parsing spools large uploads to the temp dir: keep them in data_dir/tmp,
+    # which create_app empties at start, instead of /tmp (often RAM-backed).
+    tempfile.tempdir = os.path.join(cfg.data_dir, "tmp")
+    uvicorn.run(app, host=cfg.host, port=cfg.port)
     return 0
 
 

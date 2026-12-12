@@ -1,9 +1,11 @@
 import json
 import sqlite3
+import threading
 
 import pytest
 from edge_helpers import CAM, DEP, KEY, add, logbook
 
+from edge.backup import Backup, ServerError
 from edge.logbook import SCHEMA, ClockError, WrongDeployment
 from k2a import record
 
@@ -141,3 +143,56 @@ def test_old_logbook_gets_backup_columns(tmp_path):
     lb = logbook(tmp_path, mirror=False)
     add(lb, 1_000_000, 3)
     assert lb.unbacked_batch().batch_no == 1
+
+
+def test_backup_stops_draining_alerts_on_shutdown(tmp_path):
+    b = Backup(logbook(tmp_path, mirror=False), "http://127.0.0.1:1", CAM, KEY, DEP)
+    sent = []
+    b._post_json = lambda path, body, timeout=0: sent.append(path)
+    for i in range(10):
+        b.alert(i * 10.0, "motion")
+    stop = threading.Event()
+    stop.set()
+    b._send_alerts(stop)
+    assert sent == []  # a dead server cannot hold shutdown for queue length x timeout
+
+
+def test_backup_re_registers_after_a_failure(tmp_path):
+    b = Backup(logbook(tmp_path, mirror=False), "http://127.0.0.1:1", CAM, KEY, DEP)
+    b.max_backoff_s = 0.01
+    stop, calls = threading.Event(), []
+
+    def step():
+        calls.append("step")
+        if calls.count("step") == 1:
+            raise ServerError("409 camera key not backed up yet")  # server lost its data
+        stop.set()
+        b.wake.set()  # the run() contract: whoever sets stop also sets wake
+        return False
+
+    b._register = lambda: calls.append("register")
+    b._step = step
+    b.run(stop)
+    assert calls == ["register", "step", "register", "step"]
+
+
+def test_alerts_wait_for_registration_and_a_refused_alert_re_registers(tmp_path):
+    b = Backup(logbook(tmp_path, mirror=False), "http://127.0.0.1:1", CAM, KEY, DEP)
+    stop, calls = threading.Event(), []
+
+    def post(path, body, timeout=0):
+        calls.append(path)
+        if path == "/api/alert" and calls.count(path) == 1:
+            raise ServerError("/api/alert: HTTP 401 camera key not backed up yet")
+
+    def step():
+        if calls.count("/api/backup/camera") == 2:
+            stop.set()
+            b.wake.set()
+        return False
+
+    b._post_json, b._step = post, step
+    b.alert(0.0, "person")
+    b.run(stop)
+    assert calls[:2] == ["/api/backup/camera", "/api/alert"]  # key first, then the alert
+    assert calls.count("/api/backup/camera") == 2  # the refused alert caused a re-register

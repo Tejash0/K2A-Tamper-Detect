@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 SIZE = 32
+MAX_PIXELS = 7680 * 4320  # 8K; bigger frames are not camera footage and could exhaust memory
 
 
 class VideoError(ValueError):
@@ -28,10 +29,14 @@ def iter_frames(path: str) -> Iterator[tuple[float, np.ndarray]]:
             raise VideoError(f"no video stream in {path}")
         stream = container.streams.video[0]
         stream.codec_context.thread_type = "AUTO"
+        if stream.codec_context.width * stream.codec_context.height > MAX_PIXELS:
+            raise VideoError(f"frame size above 8K in {path}")
         try:
             for frame in container.decode(stream):
                 if frame.time is None:
                     raise VideoError(f"frame without timestamp in {path}")
+                if frame.width * frame.height > MAX_PIXELS:
+                    raise VideoError(f"frame size above 8K in {path}")
                 luma = frame.to_ndarray(format="gray")
                 yield frame.time, cv2.resize(luma, (SIZE, SIZE), interpolation=cv2.INTER_AREA)
         except av.FFmpegError as e:

@@ -8,9 +8,11 @@ stopped by the app's lifespan.
 """
 
 import asyncio
+import glob
 import hashlib
 import os
 import shutil
+import string
 import tempfile
 import threading
 import time
@@ -37,6 +39,7 @@ MB = 1 << 20
 JSON_LIMIT = 4 * MB  # a full 512-row batch with row signatures is about 2.6 MB
 MULTIPART_OVERHEAD = 64 * 1024
 UPLOAD_PATHS = ("/api/backup/video", "/api/verify")
+MAX_UPLOADS = 4  # concurrent uploads; bounds temp disk use and decode CPU
 SIG_BYTES, PUB_BYTES = 2420, 1312  # ML-DSA-44 (FIPS 204)
 ALERT_WINDOW_MS = 300_000  # a replayed alert older (or newer) than this is refused
 SEGMENT_S = 10  # nominal row length, for the silence estimate
@@ -47,7 +50,7 @@ CAMERA_NAME_MAX = 64
 HEX32 = r"^0x[0-9a-f]{64}$"
 SIG_HEX = rf"^0x[0-9a-f]{{{2 * SIG_BYTES}}}$"
 PUB_HEX = rf"^0x[0-9a-f]{{{2 * PUB_BYTES}}}$"
-U64 = 2**64
+I64 = 2**63  # SQLite INTEGER is signed 64-bit; larger values would raise, not 4xx
 
 
 @dataclass(frozen=True)
@@ -91,8 +94,8 @@ class CameraKeyIn(_Body):
 
 
 class RowIn(_Body):
-    seq: int = Field(ge=1, lt=U64)
-    start_ms: int = Field(ge=0, lt=U64)
+    seq: int = Field(ge=1, lt=I64)
+    start_ms: int = Field(ge=0, lt=I64)
     duration_ms: int = Field(gt=0, lt=2**32)
     event_flag: int = Field(ge=0, le=2)
     sha256: Hex32
@@ -101,7 +104,7 @@ class RowIn(_Body):
 
 class BatchIn(_Body):
     camera_id: Hex32
-    batch_no: int = Field(ge=1, lt=U64)
+    batch_no: int = Field(ge=1, lt=I64)
     root: Hex32
     batch_sig: SigHex
     rows: list[RowIn] = Field(min_length=1, max_length=record.MAX_ROWS)
@@ -110,7 +113,7 @@ class BatchIn(_Body):
 
 class AlertIn(_Body):
     camera_id: Hex32
-    t_ms: int = Field(ge=0, lt=U64)
+    t_ms: int = Field(ge=0, lt=I64)
     kind: str = Field(pattern=r"^[a-z0-9_-]{1,32}$")
     sig: SigHex
 
@@ -174,24 +177,34 @@ class BodyLimit:
 
     def __init__(self, app, upload_bytes: int):
         self.app, self.upload_bytes = app, upload_bytes
+        self.uploads = 0  # in flight; only touched on the event loop
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS"):
-            headers = dict(scope["headers"])
-            limit = self.upload_bytes if scope["path"] in UPLOAD_PATHS else JSON_LIMIT
-            length = headers.get(b"content-length", b"0")
-            refuse = None
-            if b"transfer-encoding" in headers:
-                refuse = (411, "send a Content-Length")
-            elif not length.isdigit():
-                refuse = (400, "bad Content-Length")
-            elif int(length) > limit:
-                refuse = (413, f"body larger than {limit} bytes")
-            if refuse:
-                resp = JSONResponse({"detail": refuse[1]}, status_code=refuse[0])
-                await resp(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope["headers"])
+        upload = scope["path"] in UPLOAD_PATHS
+        limit = self.upload_bytes if upload else JSON_LIMIT
+        length = headers.get(b"content-length", b"0")
+        refuse = None
+        if b"transfer-encoding" in headers:
+            refuse = (411, "send a Content-Length")
+        elif not (length.isascii() and length.isdigit()):
+            refuse = (400, "bad Content-Length")
+        elif int(length) > limit:
+            refuse = (413, f"body larger than {limit} bytes")
+        elif upload and self.uploads >= MAX_UPLOADS:
+            refuse = (503, "too many uploads in progress; retry shortly")
+        if refuse:
+            resp = JSONResponse({"detail": refuse[1]}, status_code=refuse[0])
+            await resp(scope, receive, send)
+            return
+        self.uploads += upload
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.uploads -= upload
 
 
 # --- helpers ------------------------------------------------------------------------------
@@ -224,11 +237,8 @@ def _save(src, dst_dir: str, cap: int) -> tuple[str, str]:
 def _camera_hint(value: str) -> str:
     """A camera id (0x + 64 hex) or the camera's name, as configured on the edge."""
     v = value.strip()
-    if len(v) == 66 and v[:2].lower() == "0x":
-        try:
-            return "0x" + bytes.fromhex(v[2:]).hex()
-        except ValueError:
-            pass
+    if len(v) == 66 and v[:2].lower() == "0x" and all(c in string.hexdigits for c in v[2:]):
+        return "0x" + v[2:].lower()
     if not 1 <= len(v) <= CAMERA_NAME_MAX or not v.isprintable():
         raise HTTPException(400, f"camera must be a 0x camera id or a name of 1-{CAMERA_NAME_MAX}")
     return "0x" + record.camera_id(v).hex()
@@ -240,7 +250,7 @@ def _int_field(form, name: str, lo: int, hi: int, required: bool) -> int | None:
         if required:
             raise HTTPException(400, f"{name} is required")
         return None
-    if not isinstance(v, str) or not v.isdigit() or not lo <= int(v) < hi:
+    if not isinstance(v, str) or not (v.isascii() and v.isdigit()) or not lo <= int(v) < hi:
         raise HTTPException(400, f"{name} must be an integer in [{lo}, {hi})")
     return int(v)
 
@@ -250,6 +260,27 @@ def _file_field(form) -> UploadFile:
     if not isinstance(f, UploadFile):
         raise HTTPException(400, "file is required")
     return f
+
+
+def _keep_video(
+    store: Store, src, videos_dir: str, cam: str, seq: int, want: str, cap: int
+) -> None:
+    """Save an uploaded segment as videos/<cam>/<seq>.mp4 if its sha256 is the recorded one."""
+    cam_dir = os.path.join(videos_dir, cam)
+    os.makedirs(cam_dir, exist_ok=True)
+    try:
+        tmp, sha = _save(src, cam_dir, cap)
+    except TooLarge as e:
+        raise HTTPException(413, "file too large") from e
+    try:
+        if sha != want:
+            raise HTTPException(400, f"sha256 {sha} differs from the recorded {want}")
+        final = os.path.join(cam_dir, f"{seq}.mp4")
+        os.replace(tmp, final)  # same bytes as any earlier upload: replacing is idempotent
+        store.put_video(cam, seq, final)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def verify_upload(
@@ -278,6 +309,8 @@ def create_app(cfg: Config) -> FastAPI:
     shutil.rmtree(tmp_dir, ignore_errors=True)  # uploads cut off by a crash
     os.makedirs(tmp_dir)
     videos_dir = os.path.join(cfg.data_dir, "videos")
+    for part in glob.glob(os.path.join(videos_dir, "*", "*.part")):  # cut off by a crash
+        os.unlink(part)
     upload_cap = cfg.max_upload_mb * MB
     dep = record.Deployment.of(cfg.chain_id, cfg.contract)
     store = Store(os.path.join(cfg.data_dir, "server.sqlite3"))
@@ -312,9 +345,12 @@ def create_app(cfg: Config) -> FastAPI:
     )
 
     def need_key(cam: str, status: int) -> bytes:
-        key = store.camera_key(cam)
-        if key is None:
+        """The camera's backed-up key, only while it matches the current on-chain pqKeyHash."""
+        key, onchain = store.camera_key(cam), store.camera(cam)
+        if key is None or onchain is None:
             raise HTTPException(status, "camera key not backed up yet")
+        if "0x" + record.pq_key_hash(key).hex() != onchain["pq_key_hash"]:
+            raise HTTPException(status, "backed-up key is not the camera's current key; re-send it")
         return key
 
     @app.post("/api/backup/camera")
@@ -338,6 +374,8 @@ def create_app(cfg: Config) -> FastAPI:
             rows = [record.Row(**r.model_dump()) for r in body.rows]
         except ValueError as e:
             raise HTTPException(400, f"bad row: {e}") from e
+        if any(r.seq != rows[0].seq + i for i, r in enumerate(rows)):
+            raise HTTPException(400, "row seqs must be consecutive")
         root = _b(body.root)
         if record.merkle_root([record.leaf(cam, r) for r in rows]) != root:
             raise HTTPException(400, "rows do not hash to root")
@@ -362,33 +400,31 @@ def create_app(cfg: Config) -> FastAPI:
                 raise HTTPException(400, "camera_id must be 0x + 64 lowercase hex")
             if cam != cam.lower() or not all(c in "0123456789abcdef" for c in cam[2:]):
                 raise HTTPException(400, "camera_id must be 0x + 64 lowercase hex")
-            seq = _int_field(form, "seq", 1, U64, required=True)
+            seq = _int_field(form, "seq", 1, I64, required=True)
             upload = _file_field(form)
-            want = store.segment_sha(cam, seq)
+            want = await run_in_threadpool(store.segment_sha, cam, seq)
             if want is None:
                 raise HTTPException(409, f"segment {seq} not known yet; back up its batch first")
-            cam_dir = os.path.join(videos_dir, cam)
-            os.makedirs(cam_dir, exist_ok=True)
-            try:
-                tmp, sha = await run_in_threadpool(_save, upload.file, cam_dir, upload_cap)
-            except TooLarge as e:
-                raise HTTPException(413, "file too large") from e
-        if sha != want:
-            os.unlink(tmp)
-            raise HTTPException(400, f"sha256 {sha} differs from the recorded {want}")
-        final = os.path.join(cam_dir, f"{seq}.mp4")
-        os.replace(tmp, final)  # same bytes as any earlier upload: replacing is idempotent
-        store.put_video(cam, seq, final)
+            await run_in_threadpool(
+                _keep_video, store, upload.file, videos_dir, cam, seq, want, upload_cap
+            )
         return {"ok": True}
 
+    last_alert: dict[str, int] = {}  # newest accepted t_ms per camera; only keyed cameras get in
+    alert_lock = threading.Lock()
+
     @app.post("/api/alert")
-    async def alert(body: AlertIn):
+    def alert(body: AlertIn):  # plain def: the key lookup and ML-DSA check run off the loop
         pub = need_key(body.camera_id, 401)
         if abs(time.time() * 1000 - body.t_ms) > ALERT_WINDOW_MS:
             raise HTTPException(401, "alert time is outside the accepted window")
         cam = _b(body.camera_id)
         if not record.verify_alert(pub, _b(body.sig), dep, cam, body.t_ms, body.kind):
             raise HTTPException(401, "alert signature does not verify")
+        with alert_lock:  # the edge sends alerts in time order, so a replay is never newer
+            if body.t_ms <= last_alert.get(body.camera_id, -1):
+                raise HTTPException(409, "alert already received (replay)")
+            last_alert[body.camera_id] = body.t_ms
         hub.publish(
             {"type": "alert", "camera_id": body.camera_id, "t_ms": body.t_ms, "kind": body.kind}
         )
@@ -401,8 +437,8 @@ def create_app(cfg: Config) -> FastAPI:
             if cam is not None and not isinstance(cam, str):
                 raise HTTPException(400, "camera must be a text field")
             cam = _camera_hint(cam) if cam else None
-            from_ms = _int_field(form, "from_ms", 0, U64, required=False)
-            to_ms = _int_field(form, "to_ms", 0, U64, required=False)
+            from_ms = _int_field(form, "from_ms", 0, I64, required=False)
+            to_ms = _int_field(form, "to_ms", 0, I64, required=False)
             if from_ms is not None and to_ms is not None and from_ms >= to_ms:
                 raise HTTPException(400, "from_ms must be before to_ms")
             upload = _file_field(form)
@@ -415,7 +451,7 @@ def create_app(cfg: Config) -> FastAPI:
         except verify.NotVideo as e:
             raise HTTPException(422, str(e)) from e
         finally:
-            os.unlink(path)
+            await run_in_threadpool(os.unlink, path)
 
     @app.get("/api/chain")
     def chain(limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0, le=10**9)) -> dict:
@@ -464,19 +500,22 @@ def create_app(cfg: Config) -> FastAPI:
         if q is None:
             await ws.close(code=1013)  # try again later: too many clients
             return
-        await ws.accept()
+        sender = None
+        try:  # from here on the slot is always given back, even if the handshake fails
+            await ws.accept()
 
-        async def pump():
-            while True:
-                await ws.send_json(await q.get())
+            async def pump():
+                while True:
+                    await ws.send_json(await q.get())
 
-        sender = asyncio.create_task(pump())
-        try:
+            sender = asyncio.create_task(pump())
             # Clients only listen; reading is how a disconnect is noticed.
             while (await ws.receive())["type"] != "websocket.disconnect":
                 pass
         finally:
-            sender.cancel()
             hub.unsubscribe(q)
+            if sender is not None:
+                sender.cancel()
+                await asyncio.gather(sender, return_exceptions=True)
 
     return app

@@ -1,5 +1,6 @@
 """HTTP API validation: every endpoint refuses bad input with a 4xx, never a 500."""
 
+import asyncio
 import hashlib
 import random
 import shutil
@@ -8,6 +9,8 @@ import time
 from dataclasses import replace
 
 import pytest
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from server_helpers import (
     DEP,
@@ -27,7 +30,7 @@ from server_helpers import (
 
 from k2a import record
 from server import verify
-from server.api import Config, create_app
+from server.api import MAX_UPLOADS, BodyLimit, Config, _camera_hint, create_app
 
 CAM = cam_hex("cam-api")
 NOW_MS = int(time.time() * 1000)
@@ -128,6 +131,7 @@ def test_backup_batch(client, store):
         {"seq": True},
         {"sha256": "0x" + "AB" * 32},
         {"seq": 2**64},
+        {"seq": 2**63},  # beyond SQLite's signed INTEGER
     ):
         body = {**good, "rows": [{**good["rows"][0], **bad_row}] + good["rows"][1:]}
         assert client.post("/api/backup/batch", json=body).status_code == 422, bad_row
@@ -137,6 +141,9 @@ def test_backup_batch(client, store):
     too_many = {**good, "rows": good["rows"] * 200, "row_sigs": good["row_sigs"] * 200}
     assert client.post("/api/backup/batch", json=too_many).status_code in (413, 422)
     assert client.post("/api/backup/batch", content=b"{not json").status_code == 422
+    gap = rows(3, NOW_MS - 30_000, rng, first_seq=10)
+    gap[2] = replace(gap[2], seq=9)  # signed by the camera, but seqs are not consecutive
+    assert client.post("/api/backup/batch", json=batch_body(CAM, 2, gap)).status_code == 400
 
 
 def test_body_limits(client):
@@ -147,7 +154,7 @@ def test_body_limits(client):
     assert chunked.status_code == 411
 
 
-def test_backup_video(client, store):
+def test_backup_video(client, store, tmp_path):
     rng = random.Random(2)
     data = b"\x00\x00\x00\x18ftypmp42" + rng.randbytes(5000)
     sha = "0x" + hashlib.sha256(data).hexdigest()
@@ -161,12 +168,12 @@ def test_backup_video(client, store):
 
     wrong = {"file": ("s.mp4", data + b"x", "video/mp4")}
     assert client.post("/api/backup/video", data=fields, files=wrong).status_code == 400
+    assert not list(tmp_path.glob("srv/videos/*/*.part"))  # the refused upload left nothing
     for bad in ({"camera_id": CAM.upper(), "seq": "1"}, {"camera_id": CAM, "seq": "0"}):
         assert client.post("/api/backup/video", data=bad, files=files).status_code == 400
-    assert (
-        client.post("/api/backup/video", data={**fields, "seq": "x"}, files=files).status_code
-        == 400
-    )
+    for seq in ("x", "²", str(2**63)):  # "²".isdigit() is True; 2**63 overflows SQLite
+        r = client.post("/api/backup/video", data={**fields, "seq": seq}, files=files)
+        assert r.status_code == 400, seq
     assert client.post("/api/backup/video", data=fields).status_code == 400  # no file
     huge = {"file": ("s.mp4", b"\0" * (2 << 20), "video/mp4")}
     assert client.post("/api/backup/video", data=fields, files=huge).status_code == 413
@@ -195,10 +202,20 @@ def test_alert(client, store):
     assert client.post("/api/alert", json=stale).status_code == 401
     assert client.post("/api/alert", json=alert_body(kind="Motion!")).status_code == 422
     assert client.post("/api/alert", json={**alert_body(), "t_ms": -1}).status_code == 422
+    body = alert_body()
     with client.websocket_connect("/api/live") as ws:
-        assert client.post("/api/alert", json=alert_body()).status_code == 200
+        assert client.post("/api/alert", json=body).status_code == 200
         msg = ws.receive_json()
     assert msg["type"] == "alert" and msg["camera_id"] == CAM and msg["kind"] == "motion"
+    assert client.post("/api/alert", json=body).status_code == 409  # replay
+    assert client.post("/api/alert", json=alert_body(body["t_ms"] - 1)).status_code == 409
+    assert client.post("/api/alert", json=alert_body(body["t_ms"] + 1)).status_code == 200
+    # the chain is rebuilt and the camera registered with a new key: the old one stops working
+    store.reset_index()
+    register(store, CAM, pub=record.public_bytes(record.new_key()), block=5)
+    assert client.post("/api/alert", json=alert_body(body["t_ms"] + 2)).status_code == 401
+    rs = rows(1, NOW_MS - 30_000, random.Random(9))
+    assert client.post("/api/backup/batch", json=batch_body(CAM, 1, rs)).status_code == 409
 
 
 def test_verify_validation(client):
@@ -217,6 +234,8 @@ def test_verify_validation(client):
         {"from_ms": "10", "to_ms": "5"},
         {"camera": "x" * 100},
         {"camera": "bad\nname"},
+        {"from_ms": "²"},
+        {"to_ms": str(2**63)},
     ):
         assert client.post("/api/verify", data=bad, files=f).status_code == 400, bad
 
@@ -242,10 +261,11 @@ def test_verify_real_file_exact_and_content(client, store, tmp_path):
     files = {"file": ("clip.mp4", clip.read_bytes(), "video/mp4")}
     out = client.post("/api/verify", files=files).json()
     assert out["verdict"] == "exact" and out["match"]["seq"] == 1
-    assert out["trust"] == "sealed" and out["pq_signature"] == "missing"  # key not backed up
+    # anchored on-chain, but without the camera's signature it is not "sealed"
+    assert out["trust"] == "unknown" and out["pq_signature"] == "missing"  # key not backed up
     with_key(client, store)
     out = client.post("/api/verify", files=files, data={"camera": "cam-api"}).json()
-    assert out["pq_signature"] == "missing"  # batch signature still not backed up
+    assert (out["trust"], out["pq_signature"]) == ("unknown", "missing")  # no batch signature
 
     # same picture, different bytes: content path
     rs2 = [replace(rs[0], sha256=rand_hex(rng))]
@@ -308,3 +328,65 @@ def test_cors_only_for_the_frontend(client):
     assert ok.headers.get("access-control-allow-origin") == "http://localhost:5173"
     other = client.get("/api/health", headers={"Origin": "http://evil.example"})
     assert "access-control-allow-origin" not in other.headers
+
+
+def test_camera_hint_needs_real_hex():
+    spaced = "0x" + "11 " * 21 + "1"  # 66 chars that bytes.fromhex would half-accept
+    with pytest.raises(HTTPException) as e:  # not an id, and too long for a name
+        _camera_hint(spaced)
+    assert e.value.status_code == 400
+    assert _camera_hint("0x" + "AB" * 32) == "0x" + "ab" * 32
+
+
+def test_upload_slots_are_capped_and_given_back():
+    async def app(scope, receive, send):
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    gate = BodyLimit(app, upload_bytes=1000)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/verify",
+        "headers": [(b"content-length", b"10")],
+    }
+
+    def status() -> int:
+        sent = []
+
+        async def send(m):
+            sent.append(m)
+
+        async def receive():
+            return {"type": "http.request", "body": b""}
+
+        asyncio.run(gate(scope, receive, send))
+        return sent[0]["status"]
+
+    assert status() == 200 and gate.uploads == 0
+    gate.uploads = MAX_UPLOADS
+    assert status() == 503
+
+
+def test_live_slot_given_back_when_the_handshake_fails(app):
+    class Broken:
+        async def accept(self):
+            raise ConnectionResetError
+
+    live = next(r.endpoint for r in app.routes if getattr(r, "path", "") == "/api/live")
+    with pytest.raises(ConnectionResetError):
+        asyncio.run(live(Broken()))
+    assert not app.state.hub._clients
+
+
+def test_leftover_partial_videos_are_swept_at_start(tmp_path):
+    part = tmp_path / "srv" / "videos" / CAM / "tmpabc.part"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(b"half an upload")
+    cfg = Config(
+        rpc_url="http://127.0.0.1:1",
+        contract="0x" + DEP.address.hex(),
+        chain_id=DEP.chain_id,
+        data_dir=str(tmp_path / "srv"),
+    )
+    create_app(cfg)
+    assert not part.exists()

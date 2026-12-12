@@ -277,9 +277,13 @@ class Store:
         return None if r is None else bytes(r[0])
 
     def put_camera_key(self, cam: str, public: bytes) -> None:
-        """Caller checked keccak(public) against the on-chain pqKeyHash, so it cannot differ."""
+        """Caller checked keccak(public) against the current on-chain pqKeyHash.
+
+        Replacing matters after an index rebuild: the camera may now be registered
+        with a new key (a restarted dev chain, or a re-registration).
+        """
         with self._lock:
-            self._db.execute("INSERT OR IGNORE INTO camera_keys VALUES (?, ?)", (cam, public))
+            self._db.execute("INSERT OR REPLACE INTO camera_keys VALUES (?, ?)", (cam, public))
 
     def put_backup_batch(
         self,

@@ -1,6 +1,8 @@
 """Verification logic on synthetic rows: verdicts, trust labels, hint filtering."""
 
 import random
+import shutil
+import subprocess
 from dataclasses import replace
 
 import pytest
@@ -19,7 +21,7 @@ from server_helpers import (
     sign_batch,
 )
 
-from k2a import record
+from k2a import record, video
 from server import verify
 from server.store import Store
 
@@ -156,22 +158,28 @@ def test_trust_sealed_valid():
     assert verify.trust(evidence(), DEP)[:2] == ("sealed", "valid")
 
 
-def test_trust_sealed_missing_signature():
-    assert verify.trust(evidence(batch_sig=None), DEP)[:2] == ("sealed", "missing")
-    assert verify.trust(evidence(pq_public=None), DEP)[:2] == ("sealed", "missing")
+def test_seal_without_camera_signature_is_not_sealed():
+    # The submitter's ECDSA seal alone is not quantum-safe and not the camera: fall back to the row.
+    t, sig, notes = verify.trust(evidence(batch_sig=None), DEP)
+    assert (t, sig) == ("signed", "valid") and "not proven" in notes[0]
+    assert verify.trust(evidence(batch_sig=None, row_sig=None), DEP)[:2] == ("unknown", "missing")
+    assert verify.trust(evidence(pq_public=None), DEP)[:2] == ("unknown", "missing")
 
 
-def test_trust_sealed_invalid_signature_warns():
+def test_seal_with_invalid_camera_signature_warns():
     other = record.new_key()
     ev = evidence()
     forged = record.sign_batch(
         other, DEP, bytes.fromhex(CAM[2:]), 1, bytes.fromhex(ev.batch.root[2:])
     )
     t, sig, notes = verify.trust(evidence(batch_sig=forged), DEP)
-    assert (t, sig) == ("sealed", "invalid") and "TAMPER" in notes[0]
+    assert (t, sig) == ("unknown", "invalid") and "TAMPER" in notes[0]
     # wrong deployment: a valid signature, but for another contract
     t, sig, _ = verify.trust(evidence(), record.Deployment.of(31337, "0x" + "33" * 20))
-    assert sig == "invalid"
+    assert (t, sig) == ("unknown", "invalid")
+    # a valid camera signature that is not the one the chain committed to (forged seal)
+    bad = replace(ev.batch, pq_sig_hash="0x" + "cd" * 32)
+    assert verify.trust(evidence(batch=bad), DEP)[:2] == ("unknown", "invalid")
 
 
 def test_trust_merkle_failure_is_not_sealed():
@@ -204,3 +212,30 @@ def test_not_video_without_exact_match():
     info = verify.FileInfo("0x" + "aa" * 32, 0, 0.0, None)
     with pytest.raises(verify.NotVideo):
         verify.decide(info, [], None)
+
+
+def _clip(tmp_path, seconds: int):
+    p = tmp_path / f"c{seconds}.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10"]
+        + ["-t", str(seconds), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(p)],
+        check=True,
+        timeout=60,
+    )
+    return str(p)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH")
+def test_inspect_is_bounded(tmp_path, monkeypatch):
+    long = verify.inspect(_clip(tmp_path, 15))
+    assert long.frames == 100 and long.duration_s == pytest.approx(10.0)  # first segment only
+    short = _clip(tmp_path, 3)
+    assert verify.inspect(short).digest is not None
+    monkeypatch.setattr(verify, "MAX_FRAMES", 5)
+    assert verify.inspect(short).digest is None  # too many frames: not camera footage
+    monkeypatch.undo()
+    monkeypatch.setattr(verify, "MAX_PTS_S", 1.0)
+    assert verify.inspect(short).digest is None  # crafted timestamps: refused, not a crash
+    monkeypatch.undo()
+    monkeypatch.setattr(video, "MAX_PIXELS", 100)
+    assert verify.inspect(short).digest is None  # oversized frames are never decoded

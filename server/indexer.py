@@ -64,14 +64,27 @@ class Indexer:
             self.store.reset_index()
             cur = None
         start = frm = cur.block + 1 if cur else self.start_block
+        prev = cur.block_hash if cur else None  # hash of block frm - 1 as indexed
         head = latest - self.confirmations
         while frm <= head and not (stop is not None and stop.is_set()):
             to = min(frm + CHUNK_BLOCKS - 1, head)
+            # The same hash for `to` before and after reading the logs means they all
+            # came from the chain that ends in that block (block hashes chain backwards).
+            to_hash = _hex(self.w3.eth.get_block(to)["hash"])
             logs = self.w3.eth.get_logs(
                 {"address": self.c.address, "fromBlock": frm, "toBlock": to}
             )
-            events = self._decode(logs)
-            self.store.apply(events, to, _hex(self.w3.eth.get_block(to)["hash"]))
+            events = self._decode(logs, stop)
+            if events is None:  # stopping: apply nothing partial
+                break
+            if _hex(self.w3.eth.get_block(to)["hash"]) != to_hash:
+                raise RuntimeError(f"block {to} changed while its logs were read; retrying")
+            # ...and the chunk must still sit on what is already indexed; if not, the next
+            # sync sees the changed cursor block and rebuilds.
+            if prev is not None and _hex(self.w3.eth.get_block(frm - 1)["hash"]) != prev:
+                raise RuntimeError(f"block {frm - 1} changed under the index; retrying")
+            self.store.apply(events, to, to_hash)
+            prev = to_hash
             for e in events:
                 if e["kind"] == "batch":
                     self.publish(
@@ -87,9 +100,12 @@ class Indexer:
             frm = to + 1
         return frm - start
 
-    def _decode(self, logs) -> list[dict]:
+    def _decode(self, logs, stop: threading.Event | None = None) -> list[dict] | None:
+        """Events from raw logs; None if stop was set (each new block costs an RPC call)."""
         out, times = [], {}
         for lg in logs:
+            if stop is not None and stop.is_set():
+                return None
             ev = self._events.get(bytes(lg["topics"][0])) if lg["topics"] else None
             if ev is None:
                 continue

@@ -148,7 +148,7 @@ class Agent:
                 hit = det.observe(frame) if det else False
                 self.timeline.record(t, hit)
                 if hit and self.backup:
-                    self.backup.alert(t)
+                    self.backup.alert(t, det.name)
         finally:  # a crashed detector must not make every segment wait for it
             self.timeline.close()
 
