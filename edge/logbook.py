@@ -5,8 +5,10 @@ anywhere. Chain operations (seal a batch, declare a gap) are queued in one
 ordered table and executed strictly in order by the outbox. Hash and signature
 columns are append-only (SQLite triggers reject updates); what may change is
 an operation's send state (pending -> sent -> confirmed, with the nonce and
-fees of the last send so a restart can replace a stuck transaction) and a
-segment's `pruned` mark once retention deleted its video file.
+fees of the last send so a restart can replace a stuck transaction), a
+segment's `pruned` mark once retention deleted its video file, and the backup
+marks (`chain_ops.backed_up`, `segments.video_backed_up`) set once the
+verification server accepted a batch or a flagged segment's video.
 
 The optional JSONL mirror on a second drive is at-least-once: after every
 commit, all records past the mirror's high-water marks (kept in `meta`) are
@@ -39,7 +41,8 @@ CREATE TABLE IF NOT EXISTS segments (
     row_sig BLOB NOT NULL,
     file TEXT NOT NULL,
     batch_no INTEGER,
-    pruned INTEGER NOT NULL DEFAULT 0
+    pruned INTEGER NOT NULL DEFAULT 0,
+    video_backed_up INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS segments_open ON segments (batch_no, seq);
 CREATE INDEX IF NOT EXISTS segments_retention ON segments (event_flag, pruned, seq);
@@ -57,7 +60,8 @@ CREATE TABLE IF NOT EXISTS chain_ops (
     state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sent', 'confirmed')),
     tx_hash TEXT,
     tx_nonce INTEGER,
-    tx_fees TEXT
+    tx_fees TEXT,
+    backed_up INTEGER NOT NULL DEFAULT 0
 );
 CREATE TRIGGER IF NOT EXISTS segments_append_only BEFORE UPDATE OF
     seq, start_ms, duration_ms, event_flag, sha256, k2a, row_sig, file ON segments
@@ -104,6 +108,15 @@ class ChainOp:
     tx_fees: dict | None
 
 
+@dataclass(frozen=True)
+class BackupBatch:
+    batch_no: int
+    root: bytes
+    batch_sig: bytes
+    rows: list[record.Row]
+    row_sigs: list[bytes]
+
+
 class Logbook:
     def __init__(
         self,
@@ -123,6 +136,7 @@ class Logbook:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(SCHEMA)
+        self._add_backup_columns()
         self._bind(f"{cam.hex()}:{dep.chain_id}:{dep.address.hex()}")
         self._mirror_clean = False  # trim the mirror's tail before the next append
         if self.mirror:
@@ -136,6 +150,17 @@ class Logbook:
             raise WrongDeployment(
                 f"logbook belongs to {stored}, not {identity}; use a new data_dir"
             )
+
+    def _add_backup_columns(self) -> None:
+        """Logbooks created before the backup marks existed get them (mutable, not triggered)."""
+        for table, col in (("chain_ops", "backed_up"), ("segments", "video_backed_up")):
+            cols = [r[1] for r in self._db.execute(f"PRAGMA table_info({table})")]
+            if col not in cols:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS segments_video_backup"
+            " ON segments (event_flag, video_backed_up, seq)"
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -286,6 +311,51 @@ class Logbook:
     def mark_pruned(self, seq: int) -> None:
         with self._lock:
             self._db.execute("UPDATE segments SET pruned = 1 WHERE seq = ?", (seq,))
+
+    # --- backup to the verification server ------------------------------------------------
+
+    def unbacked_batch(self) -> BackupBatch | None:
+        """The lowest batch the server has not accepted yet, with every signature it needs."""
+        with self._lock:
+            r = self._db.execute(
+                "SELECT batch_no, first_seq, last_seq, root, batch_sig FROM chain_ops"
+                " WHERE kind = 'batch' AND backed_up = 0 ORDER BY op_no LIMIT 1"
+            ).fetchone()
+            if r is None:
+                return None
+            batch_no, first, last, root, sig = r
+            segs = self._db.execute(
+                f"SELECT {_ROW_COLS}, row_sig FROM segments WHERE seq BETWEEN ? AND ? ORDER BY seq",
+                (first, last),
+            ).fetchall()
+            return BackupBatch(
+                batch_no,
+                bytes.fromhex(root),
+                sig,
+                [record.Row(*s[:6]) for s in segs],
+                [s[6] for s in segs],
+            )
+
+    def mark_batch_backed_up(self, batch_no: int) -> None:
+        with self._lock:
+            self._db.execute("UPDATE chain_ops SET backed_up = 1 WHERE batch_no = ?", (batch_no,))
+
+    def unbacked_video(self) -> tuple[int, str] | None:
+        """(seq, file) of the oldest flagged segment whose video the server lacks.
+
+        Only segments whose batch the server already accepted: it checks the
+        video's sha256 against that row.
+        """
+        with self._lock:
+            return self._db.execute(
+                "SELECT s.seq, s.file FROM segments s JOIN chain_ops c ON c.batch_no = s.batch_no"
+                " WHERE s.event_flag = 1 AND s.video_backed_up = 0 AND c.backed_up = 1"
+                " ORDER BY s.seq LIMIT 1"
+            ).fetchone()
+
+    def mark_video_backed_up(self, seq: int) -> None:
+        with self._lock:
+            self._db.execute("UPDATE segments SET video_backed_up = 1 WHERE seq = ?", (seq,))
 
     # --- transactions and the mirror ------------------------------------------------
 

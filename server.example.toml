@@ -1,0 +1,14 @@
+# K2A verification server configuration. Copy to server.toml and adjust.
+# Run:  uv run python -m server.main --config server.toml
+
+rpc_url = "http://127.0.0.1:8545"
+contract = "0x0000000000000000000000000000000000000000"   # EvidenceLogV2 address
+chain_id = 31337                  # signatures are bound to chain id + contract; 80002 = Amoy
+start_block = 0                   # block the contract was deployed in (skip older blocks)
+data_dir = "server-data"          # index, backups, uploaded videos
+confirmations = 2                 # index a block only once this many blocks follow it
+poll_s = 2.0                      # seconds between index syncs
+host = "127.0.0.1"                # 0.0.0.0 exposes the server on the network
+port = 8600
+max_upload_mb = 100               # largest accepted video upload
+frontend_origin = "http://localhost:5173"   # the only origin CORS allows

@@ -17,3 +17,6 @@ require_ntp = true                # refuse to timestamp evidence with an unsynch
 rpc_url = "http://127.0.0.1:8545"
 contract = "0x0000000000000000000000000000000000000000"   # EvidenceLogV2 address
 key_env = "K2A_EDGE_ETH_KEY"      # environment variable holding the submitter's private key
+
+[server]                          # omit this table to keep backups local; needs [chain]
+url = "http://127.0.0.1:8600"     # verification server: gets signed batches, flagged videos, alerts

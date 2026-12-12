@@ -28,6 +28,7 @@ from eth_hash.auto import keccak
 ROW_TYPES = ("bytes32", "uint64", "uint64", "uint32", "uint8", "bytes32", "bytes32")
 ROW_CONTEXT = b"K2A/row/v1/"
 BATCH_CONTEXT = b"K2A/batch/v1/"
+ALERT_CONTEXT = b"K2A/alert/v1/"
 MAX_ROWS = 512  # EvidenceLogV2.MAX_ROWS
 ZERO32 = b"\x00" * 32
 EVENT_NONE, EVENT_SEEN, EVENT_UNKNOWN = 0, 1, 2  # UNKNOWN: detector unavailable
@@ -188,6 +189,10 @@ def batch_message(cam: bytes, batch_no: int, root: bytes) -> bytes:
     return encode(("bytes32", "uint64", "bytes32"), (cam, batch_no, root))
 
 
+def alert_message(cam: bytes, t_ms: int, kind: str) -> bytes:
+    return encode(("bytes32", "uint64", "string"), (cam, t_ms, kind))
+
+
 def sign_row(key: MLDSA44PrivateKey, dep: Deployment, cam: bytes, row: Row) -> bytes:
     return key.sign(leaf(cam, row), dep.context(ROW_CONTEXT))
 
@@ -196,6 +201,10 @@ def sign_batch(
     key: MLDSA44PrivateKey, dep: Deployment, cam: bytes, batch_no: int, root: bytes
 ) -> bytes:
     return key.sign(batch_message(cam, batch_no, root), dep.context(BATCH_CONTEXT))
+
+
+def sign_alert(key: MLDSA44PrivateKey, dep: Deployment, cam: bytes, t_ms: int, kind: str) -> bytes:
+    return key.sign(alert_message(cam, t_ms, kind), dep.context(ALERT_CONTEXT))
 
 
 def _verify(public: bytes, sig: bytes, msg: bytes, context: bytes) -> bool:
@@ -214,6 +223,12 @@ def verify_batch(
     public: bytes, sig: bytes, dep: Deployment, cam: bytes, batch_no: int, root: bytes
 ) -> bool:
     return _verify(public, sig, batch_message(cam, batch_no, root), dep.context(BATCH_CONTEXT))
+
+
+def verify_alert(
+    public: bytes, sig: bytes, dep: Deployment, cam: bytes, t_ms: int, kind: str
+) -> bool:
+    return _verify(public, sig, alert_message(cam, t_ms, kind), dep.context(ALERT_CONTEXT))
 
 
 def sig_hash(sig: bytes) -> bytes:

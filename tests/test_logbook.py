@@ -2,9 +2,9 @@ import json
 import sqlite3
 
 import pytest
-from edge_helpers import CAM, DEP, add, logbook
+from edge_helpers import CAM, DEP, KEY, add, logbook
 
-from edge.logbook import ClockError, WrongDeployment
+from edge.logbook import SCHEMA, ClockError, WrongDeployment
 from k2a import record
 
 
@@ -107,3 +107,37 @@ def test_mirror_partial_line_is_trimmed_on_open(tmp_path):
     add(lb, 20_000, n=1)
     lines = [json.loads(x) for x in open(tmp_path / "mirror.jsonl")]
     assert [x["seq"] for x in lines] == [1, 2, 3]
+
+
+def test_backup_queue_follows_batches_and_flags(tmp_path):
+    lb = logbook(tmp_path, seal_rows=2, mirror=False)
+    for i, flag in enumerate([1, 0, 1]):
+        h = "0x" + f"{i + 1:02x}" * 32
+        lb.append_segment(1_000_000 + i * 10_000, 10_000, flag, h, h, f"f{i}")
+    assert lb.unbacked_video() is None  # batch 1 not accepted by the server yet
+    b = lb.unbacked_batch()
+    assert b.batch_no == 1 and [r.seq for r in b.rows] == [1, 2]
+    assert b.root == record.merkle_root([record.leaf(CAM, r) for r in b.rows])
+    pub = record.public_bytes(KEY)
+    assert record.verify_batch(pub, b.batch_sig, DEP, CAM, 1, b.root)
+    pairs = zip(b.rows, b.row_sigs, strict=True)
+    assert all(record.verify_row(pub, s, DEP, CAM, r) for r, s in pairs)
+    lb.mark_batch_backed_up(1)
+    assert lb.unbacked_batch() is None  # seq 3 is still open
+    assert lb.unbacked_video() == (1, "f0")  # seq 2 was not flagged
+    lb.mark_video_backed_up(1)
+    assert lb.unbacked_video() is None
+    lb.flush()
+    assert lb.unbacked_batch().batch_no == 2
+
+
+def test_old_logbook_gets_backup_columns(tmp_path):
+    old = SCHEMA.replace(",\n    video_backed_up INTEGER NOT NULL DEFAULT 0", "")
+    old = old.replace(",\n    backed_up INTEGER NOT NULL DEFAULT 0", "")
+    assert "backed_up" not in old
+    db = sqlite3.connect(tmp_path / "lb.sqlite3")
+    db.executescript(old)
+    db.close()
+    lb = logbook(tmp_path, mirror=False)
+    add(lb, 1_000_000, 3)
+    assert lb.unbacked_batch().batch_no == 1

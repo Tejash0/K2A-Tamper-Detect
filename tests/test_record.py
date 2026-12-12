@@ -112,3 +112,18 @@ def test_batch_and_row_signatures(tmp_path):
     assert r.verify_row(pub, rsig, DEP, CAM, row())
     assert not r.verify_row(pub, sig, DEP, CAM, row())  # a batch signature is not a row one
     assert len(r.sig_hash(sig)) == 32 and len(r.pq_key_hash(pub)) == 32
+
+
+def test_alert_signatures_bind_every_field_and_the_deployment():
+    key = r.new_key()
+    pub = r.public_bytes(key)
+    sig = r.sign_alert(key, DEP, CAM, 1_000, "motion")
+    assert r.verify_alert(pub, sig, DEP, CAM, 1_000, "motion")
+    assert not r.verify_alert(pub, sig, DEP, CAM, 1_001, "motion")
+    assert not r.verify_alert(pub, sig, DEP, CAM, 1_000, "person")
+    assert not r.verify_alert(pub, sig, DEP, r.camera_id("other"), 1_000, "motion")
+    assert not r.verify_alert(
+        pub, sig, r.Deployment(DEP.chain_id + 1, DEP.address), CAM, 1_000, "motion"
+    )
+    root = r.merkle_root([r.leaf(CAM, row())])
+    assert not r.verify_alert(pub, r.sign_batch(key, DEP, CAM, 1, root), DEP, CAM, 1_000, "motion")

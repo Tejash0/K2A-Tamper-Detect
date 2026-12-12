@@ -9,6 +9,8 @@ Threads, each with one job and a guaranteed end:
   processor  - hashes each closed segment and appends its signed row
   detector   - watches the newest small frame and records hits
   outbox     - sends chain operations in order (only when a chain is configured)
+  backup     - copies batches, flagged videos and alerts to the verification server
+               (only when [server] is configured)
 Shutdown (SIGINT/SIGTERM) stops ffmpeg, which ends the readers; the processor
 finishes queued segments, open rows are sealed, and the outbox drains briefly.
 """
@@ -67,6 +69,7 @@ class Config:
     require_ntp: bool = True
     duration_s: float = 0.0  # stop after this many seconds of input (tests); 0 = run forever
     chain: dict = field(default_factory=dict)  # rpc_url, contract, key_env
+    server: dict = field(default_factory=dict)  # url of the verification server
 
     @classmethod
     def load(cls, path: str) -> "Config":
@@ -117,6 +120,13 @@ class Agent:
         self.frames = LatestFrame()
         self.closed: queue.Queue[Closed | RunDone | None] = queue.Queue()
         self.wake = threading.Event()
+        self.backup = None
+        if cfg.server:
+            if dep is None:
+                raise ValueError("[server] needs [chain]: backups are signed for a deployment")
+            from .backup import Backup
+
+            self.backup = Backup(self.logbook, cfg.server["url"], self.cam, self.key, self.dep)
         self.fatal: BaseException | None = None
         self._clock_offset: float | None = None
 
@@ -135,7 +145,10 @@ class Agent:
         try:
             while (item := self.frames.take()) is not None:
                 t, frame = item
-                self.timeline.record(t, det.observe(frame) if det else False)
+                hit = det.observe(frame) if det else False
+                self.timeline.record(t, hit)
+                if hit and self.backup:
+                    self.backup.alert(t)
         finally:  # a crashed detector must not make every segment wait for it
             self.timeline.close()
 
@@ -184,6 +197,8 @@ class Agent:
             raise
         os.unlink(closed.path)  # only now, with the row committed
         self.wake.set()
+        if self.backup:
+            self.backup.wake.set()
         log.info("segment %d sealed locally (%s..%s, event=%d)", row.seq, start_ms, end_ms, flag)
         self._retain()
 
@@ -248,6 +263,8 @@ class Agent:
 
             outbox = Outbox(self.logbook, self.chain, self.cam, sw_version(), self.wake)
             workers.append(threading.Thread(target=outbox.run, args=(stop,), name="outbox"))
+        if self.backup:
+            workers.append(threading.Thread(target=self.backup.run, args=(stop,), name="backup"))
         for t in workers:
             t.start()
 
@@ -281,6 +298,8 @@ class Agent:
         finally:
             stop.set()
             self.wake.set()
+            if self.backup:
+                self.backup.wake.set()
             for t in workers[2:]:
                 t.join()
             self.logbook.close()
