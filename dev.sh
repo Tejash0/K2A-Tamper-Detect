@@ -54,7 +54,7 @@ start() { # start <name> <cmd...>: own process group (pgid = pid); .dev/<name>.p
 
 pid_of() { # prints the pid if that process group is still the one we started
   local pid when
-  read -r pid when <"$DEV/$1.pid" 2>/dev/null || return 1
+  read -r pid when 2>/dev/null <"$DEV/$1.pid" || return 1
   [[ $pid =~ ^[0-9]+$ && $pid -gt 1 ]] || return 1
   kill -0 -- "-$pid" 2>/dev/null || return 1 # nothing left in the group
   # A live leader with another start time is a recycled pid, not ours.

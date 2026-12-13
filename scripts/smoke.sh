@@ -20,14 +20,18 @@ OUT=.dev/smoke
 mkdir -p "$OUT"
 fail() { echo "FAIL: $1"; exit 1; }
 listener=""
+started=0
 cleanup() {
   [[ -n $listener ]] && kill "$listener" 2>/dev/null
-  ./dev.sh down >/dev/null 2>&1
+  [[ $started == 1 ]] && ./dev.sh down >/dev/null 2>&1 # never a stack someone else started
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM # exit runs the EXIT trap, so Ctrl-C also tears the stack down
 
+# up refuses (and starts nothing) if a dev stack is already running; on a later failure it
+# stops what it started itself.
 SEAL_ROWS=6 DETECTOR=person ./dev.sh up "file:$(realpath "$clip")" || fail "stack did not start"
+started=1
 
 # Listen on the Live socket (Node 22 has WebSocket built in) while the first batch is recorded.
 [[ -s $HOME/.nvm/nvm.sh ]] && source "$HOME/.nvm/nvm.sh" >/dev/null && nvm use 22 >/dev/null

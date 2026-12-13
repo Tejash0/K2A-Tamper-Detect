@@ -7,7 +7,6 @@ videos
 archive.zip
 *.fdmdownload
 review
-cloud-storage
 # Hardhat files
 cache/
 artifacts/
@@ -38,9 +37,6 @@ frontend/dist/
 
 # Python
 *.pyc
-
-# Cloud storage (runtime clips)
-cloud-storage/clips/
 
 # Experiments temp files
 experiments/__pycache__/
