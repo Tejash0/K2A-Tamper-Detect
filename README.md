@@ -74,27 +74,54 @@ curl -s -F "file=@clip.mp4" http://127.0.0.1:8600/api/verify | jq
 
 ## Verification results
 
-| `verdict` | Meaning |
-|---|---|
-| `exact` | SHA-256 of the whole upload matches a recorded segment. Exact matches win and ignore the `camera` and time hints |
-| `content_match` | No exact match, but the K2A v2 digest of the upload is within 12 bits of one segment, for example a re-encode |
-| `ambiguous` | The best segment is within 12 bits of the upload, and a different segment is within 2 bits of that best distance (it may itself be 13 or 14 bits away); narrow it with `camera` or `from_ms`/`to_ms`, which filter the perceptual search |
-| `no_match` | No segment that passes the `camera` and time hints is within 12 bits of the upload (a segment excluded by the hints is not considered) |
+Only an exact SHA-256 match with a valid seal proves where a file came from. Every other result is perceptual similarity: it says what recorded footage the file looks like, never that it is that footage. The response says which with `basis` (`sha256` or `perceptual`), and every perceptual result starts its `notes` with that statement.
 
-An upload that matches no recorded bytes and does not decode as video gets HTTP 422.
+| `verdict` | `basis` | Meaning |
+|---|---|---|
+| `exact` | `sha256` | SHA-256 of the whole upload matches a recorded segment. Exact matches win, ignore the `camera` and time hints, and are not decoded (`file.frames` and `file.duration_s` are null) |
+| `content_match` | `perceptual` | Looks like one continuous stretch of one camera's recording: every comparable part within the K2A v2 threshold (12 bits per 10 s), nothing recorded skipped, every matched run unambiguous and with enough change over time (below). A re-encode or a trimmed copy looks like this |
+| `edited` | `perceptual` | Looks like recorded footage with changes: footage skipped (`match.recording`), `foreign` or `altered` spans, or a jump to another camera or back in time |
+| `ambiguous` | `perceptual` | Other recorded footage (another camera, or a time at least 1.25 s away) looks about as similar (within 2 bits per 10 s on the same stretch, over half of its evidence), and nothing else locates it |
+| `inconclusive` | `perceptual` | Similar to recorded footage, but not even the similarity is settled: too little change over time (a static or quiet scene looks like other times of the same camera), parts not verified, the file goes on past what was examined, or a search budget was reached (`notes` says which) |
+| `no_match` | `perceptual` | Nothing that passes the `camera` and time hints looks like 2.5 s or more of the upload; uploads under 2.5 s never compare |
+
+An upload that matches no recorded bytes and does not decode as video gets HTTP 422. `camera` and `from_ms`/`to_ms` filter the perceptual search.
 
 | `trust` | Meaning |
 |---|---|
-| `sealed` | The matched row is Merkle-proven under an indexed on-chain root, the backed-up camera public key hashes to the camera's registered on-chain key hash, and the camera's deployment-bound ML-DSA batch signature verifies and hashes to the on-chain `pqSigHash` |
+| `sealed` | The row is Merkle-proven under an indexed on-chain root, the backed-up camera public key hashes to the camera's registered on-chain key hash, and the camera's deployment-bound ML-DSA batch signature verifies and hashes to the on-chain `pqSigHash` |
 | `signed` | No seal is proven, but the row is in an edge backup and its camera signature verifies with that registered key |
 | `unknown` | Neither is proven, or key material is missing; `notes` says why. A stored signature that does not verify, or a seal that disagrees with the camera's batch signature, adds a `TAMPER WARNING`: a discrepancy in the stored records or the seal, not a finding about the video's content |
 
-Trust describes the matched record, not the uploaded file: a re-encode can be `content_match` + `sealed` although its bytes differ from the recording.
+Trust always describes a stored row, never the uploaded file. With `basis: sha256` the upload is that row's file. With `basis: perceptual` it is the trust of the reference row the upload looks like: the top-level `trust` of a `content_match` or `edited` is the weakest among its `matched` and `partial` spans, and for other verdicts it is `unknown`. Trust is attached only if the stored row is still the matched one (every committed field: seq, start, duration, event flag, SHA-256, k2a).
 The verifier checks the ML-DSA signature off-chain; the contract only authorises the camera's submitter and records the signature hash in its `BatchSealed` event.
 The submitter's Ethereum key never makes a row `sealed`: it is not the camera and it is not quantum-safe.
 The 12-bit match threshold is provisional until the iteration-2 ROC study.
-The K2A digest covers at most the upload's first 10 s, counted from its first frame, with no minimum length and no sliding alignment.
-So a short clip that starts on a segment boundary, or a longer file whose first 10 s match one segment, can get `content_match` for that one segment; copies trimmed off a segment boundary usually do not match yet (a static scene may still match).
+
+### Spans: what the upload looks like, stretch by stretch
+
+`match.spans` is one ordered partition of the upload, with no holes or overlaps (`server/verify.py`, `match`, explains the algorithm):
+
+| Span `type` | Meaning |
+|---|---|
+| `matched` | Looks like a whole recorded segment |
+| `partial` | Looks like part of a recorded segment (a trimmed end, or the side of a cut) |
+| `altered` | Sits where a recorded segment belongs on both sides' alignment, but clearly differs from it |
+| `foreign` | Looks like nothing recorded: 3.75 s or more with no similar footage after a complete search |
+| `unresolved` | No evidence either way: too short to compare, similar without enough change over time, between edits, or not examined |
+
+`match.recording` lists what the recording holds that the upload skips, at the place in the upload where it is skipped: `missing` (a known row's footage), `gap` (between consecutive seqs, so nothing was recorded) and `unindexed` (a seq hole: the store lacks those rows, so what was there is unknown).
+
+Each span has `upload_from_s`/`upload_to_s` (seconds from the upload's earliest frame), `camera`, `seq`, `source`, `record_from_s`/`record_to_s` (from the segment's first frame, within its duration), `offset_s` (upload time of the segment's first frame) and `offset_range_s` (the offsets that fit about as well), `distance` and `buckets` (bits over the 1.25 s buckets compared), and its own `trust` and `pq_signature`.
+
+Temporal evidence: a matched run must reproduce at least 8 of the recording's bit changes between consecutive buckets, and 4 per 10 s of its length. A static or quiet scene looks like the same camera at other times; only the changes tell the times apart. With the first 60 s of `Shoplifting003` as the archive, 98 later 10 s windows (CRF 23 and 28) gave no `content_match` or `edited` (49 `no_match`, 44 `ambiguous`, 5 `inconclusive`), while trimmed, cut and spliced copies of the archive kept their verdicts. Other same-camera clips can still look like recorded footage (`tests/fixtures/same_camera_negatives.json`); the iteration-2 ROC study measures this.
+
+Limits (all thresholds are provisional until the iteration-2 ROC study):
+
+- It describes similarity; it does not detect tampering in general. A change within the threshold (an overlay, a few frames, a short cut) looks matched.
+- At least 2 whole buckets (2.5 s) are needed to compare. Slivers under 1.25 s at edges and junctions are `unresolved` and do not block a `content_match`.
+- Offsets are as precise as `offset_range_s`, which widens wherever the fit is flat. Offset shifts under 1.25 s (a short edit, or playback a few per cent slower or faster) are reported as unresolved, not as cuts or repeats; skipped footage is given as bounds.
+- Only the first 10 minutes of an upload are compared, decoding stops after 60 s of work, at most 100,000 candidate rows are read, and comparisons, alignments and votes are capped; any cap that could hide similar footage makes the result `inconclusive` with a "search incomplete" note.
 
 ## Tests
 

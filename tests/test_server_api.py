@@ -14,11 +14,14 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from server_helpers import (
     DEP,
+    ENC,
     KEY,
     PUB,
     cam_hex,
+    ffmpeg,
     flip,
     rand_hex,
+    record_like_edge,
     register,
     root_of,
     row_json,
@@ -267,12 +270,28 @@ def test_verify_real_file_exact_and_content(client, store, tmp_path):
     out = client.post("/api/verify", files=files, data={"camera": "cam-api"}).json()
     assert (out["trust"], out["pq_signature"]) == ("unknown", "missing")  # no batch signature
 
-    # same picture, different bytes: content path
-    rs2 = [replace(rs[0], sha256=rand_hex(rng))]
-    other = cam_hex("cam-api-2")
-    register(store, other, block=3)
-    seal(store, other, 1, rs2, sign_batch(other, 1, rs2), block=4)
-    assert client.post("/api/verify", files=files).json()["verdict"] == "exact"
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH")
+def test_verify_perceptual_match_over_http(client, store, tmp_path):
+    """Different bytes, same footage: a CRF-28 copy of two recorded segments, over HTTP."""
+    src = ["-f", "lavfi", "-i", "mandelbrot=size=160x120:rate=15", "-t", "20"]
+    rec, cands = record_like_edge(src, tmp_path / "segs", CAM)
+    rs = [record.Row(c.seq, c.start_ms, c.duration_ms, 0, c.sha256, c.k2a) for c in cands]
+    with_key(client, store)
+    sig = sign_batch(CAM, 1, rs)  # ML-DSA is randomised: the seal and the backup share one
+    seal(store, CAM, 1, rs, sig, block=2)
+    store.put_backup_batch(CAM, 1, "0x" + root_of(CAM, rs).hex(), sig, rs, row_sigs(CAM, rs))
+    copy = tmp_path / "copy.mp4"
+    ffmpeg("-i", rec, *ENC, "-crf", "28", str(copy))
+    files = {"file": ("copy.mp4", copy.read_bytes(), "video/mp4")}
+    out = client.post("/api/verify", files=files).json()
+    assert out["verdict"] == "content_match", out
+    assert out["file"]["frames"] == 300 and out["match"]["seq"] in (1, 2)
+    spans = [x for x in out["match"]["spans"] if x["seq"] is not None]
+    assert [(x["type"], x["seq"]) for x in spans] == [("matched", 1), ("matched", 2)]
+    assert out["basis"] == "perceptual" and out["notes"][0] == verify.PERCEPTUAL
+    assert all((x["trust"], x["pq_signature"]) == ("sealed", "valid") for x in spans)
+    assert (out["trust"], out["pq_signature"]) == ("sealed", "valid")
 
 
 def test_chain_status(client, store):

@@ -1,0 +1,26 @@
+{
+  "about": "Same-camera uploads whose footage is not in the archive, which the Stage 1 matcher may still call content_match or edited (Codex Stage 1 round 2, finding 1). Perceptual results are similarity, not proof of origin (user decision 2026-12-13); Stage 3 measures and calibrates on these. No test has to pass on them. Times are seconds into the clip; archive windows are recorded like the edge (10 s segments, CRF 23); upload windows are cut from the same clip and encoded at each listed CRF.",
+  "cases": [
+    {
+      "clip": "test_videos/Shoplifting/Shoplifting010_x264.mp4",
+      "archive": [0, 10],
+      "upload": [[36.8, 46.8]],
+      "crf": [23],
+      "reported": "content_match, 6 bits, one partial span [0.500, 9.250)"
+    },
+    {
+      "clip": "test_videos/Shoplifting/Shoplifting010_x264.mp4",
+      "archive": [0, 10],
+      "upload": [[36.8, 46.8], ["test_videos/RoadAccidents/RoadAccidents003_x264.mp4", 0, 6]],
+      "crf": [23],
+      "reported": "edited with top-level sealed; neither part is in the archive"
+    },
+    {
+      "clip": "test_videos/Shoplifting/Shoplifting010_x264.mp4",
+      "archive": [40, 50],
+      "upload": [[4.933, 14.933]],
+      "crf": [23, 28],
+      "reported": "content_match at CRF 23 and 28"
+    }
+  ]
+}

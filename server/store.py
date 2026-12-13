@@ -346,9 +346,11 @@ class Store:
             found = []
             for table, source in (("rows", "chain"), ("backup_rows", "backup")):
                 found += [
-                    Candidate(c, s, k, source)
-                    for c, s, k in self._db.execute(
-                        f"SELECT camera_id, seq, k2a FROM {table} WHERE sha256 = ? LIMIT ?",
+                    Candidate(c, s, k, source, st, du, sha, ev)
+                    for c, s, k, st, du, sha, ev in self._db.execute(
+                        "SELECT camera_id, seq, k2a, start_ms, duration_ms, sha256, event_flag"
+                        f" FROM {table}"
+                        " WHERE sha256 = ? LIMIT ?",
                         (sha256, EXACT_LIMIT),
                     )
                 ]
@@ -370,8 +372,9 @@ class Store:
             args.append(to_ms)
         for table, source in (("rows", "chain"), ("backup_rows", "backup")):
             sql = (
-                f"SELECT rowid, camera_id, seq, k2a FROM {table} WHERE {' AND '.join(where)}"
-                " ORDER BY rowid LIMIT ?"
+                "SELECT rowid, camera_id, seq, k2a, start_ms, duration_ms, sha256, event_flag"
+                f" FROM {table}"
+                f" WHERE {' AND '.join(where)} ORDER BY rowid LIMIT ?"
             )
             last = 0
             while True:
@@ -379,8 +382,8 @@ class Store:
                     page = self._db.execute(sql, (last, *args, SCAN_PAGE)).fetchall()
                 if not page:
                     break
-                for _, c, s, k in page:
-                    yield Candidate(c, s, k, source)
+                for _, c, s, k, st, du, sha, ev in page:
+                    yield Candidate(c, s, k, source, st, du, sha, ev)
                 last = page[-1][0]
 
     def evidence(self, cand: Candidate) -> Evidence:

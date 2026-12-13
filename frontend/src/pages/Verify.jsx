@@ -2,15 +2,27 @@ import { useState } from 'react'
 import { getJSON, short, fmtMs, fmtS } from '../api'
 
 const VERDICT = {
-  exact: ['Exact match', 'The file is byte-for-byte a recorded segment.'],
+  exact: ['Exact match', 'The file is byte-for-byte a recorded segment: the only result that proves where it came from.'],
   content_match: [
-    'Content match',
-    'The bytes differ, but the perceptual hash is within the match threshold of one recorded segment (for example, a re-encode).',
+    'Looks like recorded footage',
+    'Perceptual similarity, not proof of origin: every comparable part of the file looks like one continuous stretch of one camera\'s recording (for example, a re-encode or a trimmed copy).',
   ],
-  ambiguous: ['Ambiguous', 'More than one segment is about equally close; narrow it with a camera or time range.'],
-  no_match: ['No match', 'Nothing recorded is close enough to this file.'],
+  edited: [
+    'Looks like edited recorded footage',
+    'Perceptual similarity, not proof of origin: parts look like recorded footage, but recorded footage is skipped, or parts look like nothing recorded or differ from it. See the spans below.',
+  ],
+  ambiguous: [
+    'Looks like several recordings',
+    'Perceptual similarity only: more than one recorded segment looks about as close; narrow it with a camera or time range.',
+  ],
+  inconclusive: [
+    'Similar, not settled',
+    'Perceptual similarity only, and not even that is settled: too little change over time, parts not verified, or a search that hit its limit. See the notes.',
+  ],
+  no_match: ['No similar footage', 'Nothing recorded looks close enough to this file.'],
 }
 
+// For a perceptual result the trust is that of the reference segment the file looks like.
 const TRUST = {
   sealed: ['Sealed on-chain', 'bg-green-100 text-green-900'],
   signed: ['Signed by the camera, not sealed yet', 'bg-amber-100 text-amber-900'],
@@ -94,7 +106,11 @@ function Result({ r }) {
     <div className="mt-6 bg-white rounded-md shadow-sm p-4 space-y-3 text-sm" aria-live="polite">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="text-lg font-semibold">{title}</h2>
-        {m && <span className={`rounded px-2 py-0.5 ${trustCls}`}>{trust}</span>}
+        {m && (
+          <span className={`rounded px-2 py-0.5 ${trustCls}`}>
+            {r.basis === 'sha256' ? trust : `Reference segment: ${trust}`}
+          </span>
+        )}
         {r.pq_signature && <span>Camera signature: {r.pq_signature}</span>}
       </div>
       <p className="text-slate-600">{explain}</p>
@@ -114,7 +130,7 @@ function Result({ r }) {
         <dd>{r.candidates_checked}</dd>
         {m && (
           <>
-            <dt className="text-slate-500">Camera / segment</dt>
+            <dt className="text-slate-500">{r.basis === 'sha256' ? 'Camera / segment' : 'Looks like'}</dt>
             <dd>
               <span className="font-mono">{short(m.camera)}</span> #{m.seq} ({m.source})
             </dd>
@@ -135,6 +151,54 @@ function Result({ r }) {
           </>
         )}
       </dl>
+      {m?.spans?.length > 0 && (
+        <div>
+          <h3 className="font-semibold">Spans</h3>
+          <table className="text-left">
+            <thead className="text-slate-500">
+              <tr>
+                <th className="pr-4 font-normal">Type</th>
+                <th className="pr-4 font-normal">File (s)</th>
+                <th className="pr-4 font-normal">Segment</th>
+                <th className="pr-4 font-normal">In segment (s)</th>
+                <th className="pr-4 font-normal">Segment starts at (s)</th>
+                <th className="pr-4 font-normal">Distance</th>
+                <th className="font-normal">Trust</th>
+              </tr>
+            </thead>
+            <tbody>
+              {m.spans.map((s, i) => (
+                <tr key={i}>
+                  <td className="pr-4">{s.type}</td>
+                  <td className="pr-4">
+                    {s.upload_from_s} to {s.upload_to_s}
+                  </td>
+                  <td className="pr-4">{s.seq != null ? `#${s.seq}` : '-'}</td>
+                  <td className="pr-4">{s.record_from_s != null ? `${s.record_from_s} to ${s.record_to_s}` : '-'}</td>
+                  <td className="pr-4">
+                    {s.offset_range_s ? `${s.offset_range_s[0]} to ${s.offset_range_s[1]}` : '-'}
+                  </td>
+                  <td className="pr-4">{s.distance != null ? `${s.distance} bits / ${s.buckets ?? '-'} buckets` : '-'}</td>
+                  <td>{s.seq != null ? (TRUST[s.trust]?.[0] ?? s.trust) : '-'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {m?.recording?.length > 0 && (
+        <div>
+          <h3 className="font-semibold">Recorded footage the file skips</h3>
+          <ul>
+            {m.recording.map((e, i) => (
+              <li key={i}>
+                at {e.upload_from_s} s: {e.type}
+                {e.seq != null && ` (segment #${e.seq}${e.record_from_s != null ? `, ${e.record_from_s} to ${e.record_to_s} s` : ''})`}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {r.alternatives.length > 0 && (
         <div>
           <h3 className="font-semibold">Other close segments</h3>

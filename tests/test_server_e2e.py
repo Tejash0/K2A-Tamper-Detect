@@ -165,7 +165,7 @@ def test_edge_to_server_end_to_end(tmp_path, chain):
         out = check(file1)
         assert out["verdict"] == "exact", out
         assert out["trust"] == "sealed" and out["pq_signature"] == "valid", out
-        assert out["match"]["seq"] == seq1 and out["match"]["distance"] == 0
+        assert out["match"]["seq"] == seq1 and out["match"]["distance"] is None  # not decoded
         assert out["match"]["seal_delay_s"] >= 0
 
         reenc = tmp_path / "reencoded.mp4"

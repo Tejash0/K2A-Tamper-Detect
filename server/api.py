@@ -291,13 +291,25 @@ def verify_upload(
     from_ms: int | None,
     to_ms: int | None,
 ) -> dict:
-    """Run the verification pipeline for one saved upload (blocking; call off the event loop)."""
-    info = verify.inspect(path)
-    exact = store.by_sha(info.sha256)
+    """Run the verification pipeline for one saved upload (blocking; call off the event loop).
+
+    An exact SHA-256 hit is not decoded. Evidence is fetched per named row and kept only if
+    it is still that row (every committed leaf field); one retry, else no trust.
+    """
+    sha = verify.sha256_file(path)
+    exact = store.by_sha(sha)
+    info = verify.FileInfo(sha, None, None, None) if exact else verify.inspect(path, sha)
     cands = None if exact or info.digest is None else store.candidates(cam, from_ms, to_ms)
     decision = verify.decide(info, exact, cands)
-    ev = store.evidence(decision.match[0]) if decision.match else None
-    return verify.report(info, decision, ev, dep)
+    evidence = {}
+    named = decision.spans + decision.recording
+    for c in dict.fromkeys(s.cand for s in named if s.cand is not None):
+        for _ in range(2):
+            ev = store.evidence(c)
+            if verify.same_row(ev, c):
+                evidence[c] = ev
+                break
+    return verify.report(info, decision, evidence, dep)
 
 
 # --- the app ------------------------------------------------------------------------------
