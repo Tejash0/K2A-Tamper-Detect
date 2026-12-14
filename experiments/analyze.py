@@ -15,8 +15,20 @@ only an exact SHA-256 match with a valid seal proves origin), span accuracy of t
 exports (<CSV>_spans.csv, scored by make_exports.check()) and how the run was made
 (<CSV>_provenance.json, checked against the CSVs' sha256).
 
+K2A v3 (harness.py --methods v3; the companion files are not needed):
+- --study v3-dev on the 60 dev clips: every method under the same rule, the 48 v3 grid codes
+  ranked, and the registration of one v3 code, dct and pHash with fixed thresholds
+  (registered_v3), written before the held-out set is hashed.
+- --study v3-heldout on the held-out clips: each registered (method, t) passes with zero
+  unrelated matches and a false-accept rate <= 0.1% (heldout_pass); the first that passes, in
+  the registered order, is the system's hash (system_choice). Dark subset: the clips the
+  manifest marks dark, plus every low-light segment.
+
 Usage:  uv run --extra exp python experiments/analyze.py [CSV] [--out-dir DIR]
-Writes: DIR/roc_v2.md, DIR/roc_v2_roc.png, DIR/roc_v2_dist.png (DIR defaults to the CSV's folder)
+            [--study v2|v3-dev|v3-heldout] [--registration JSON] [--manifest CSV]
+Writes: DIR/roc_v2.md, DIR/roc_v2_roc.png, DIR/roc_v2_dist.png (DIR defaults to the CSV's folder);
+        v3-dev: DIR/roc_v3_dev.md, DIR/roc_v3_dev_registration.json; v3-heldout:
+        DIR/roc_v3_heldout.md
 """
 
 import argparse
@@ -28,13 +40,14 @@ import os
 import platform
 import shlex
 import subprocess
+import sys
 from collections import Counter
 from importlib.metadata import version
 
 import av
 import numpy as np
 
-from k2a import hash_v2
+from k2a import hash_v2, hash_v3
 from server import verify
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,6 +63,11 @@ GRID = (4, 8, 12, 16, 20, 24, 32)  # v2 thresholds tabulated; 12 is the provisio
 SIMILAR = ("content_match", "edited")  # perceptual "looks like recorded footage" verdicts
 VERDICTS = ("content_match", "edited", "inconclusive", "ambiguous", "no_match")
 NAN = float("nan")
+V3 = "k2a_v3_"  # method prefix of the hash_v3 variants
+DCT = "k2a_v3_dct"
+FACTORS = ("norm", "ref", "second", "pattern")  # the parts of a grid code, in name order
+LEVELS = (hash_v3.NORMS, hash_v3.REFS, hash_v3.SECONDS, hash_v3.PATTERNS)
+HELDOUT_GRID = (4, 8, 12, 16)  # exploratory held-out thresholds
 
 # --- The rule registered before the run (iteration2-stages.md, 2026-12-13). -----------------
 # Do not change these after seeing results.
@@ -89,6 +107,45 @@ def registered_variant(held_out_dark_tpr: dict[str, float]) -> str:
         if tpr > best_tpr:  # False for NaN, so no data never wins
             best, best_tpr = v, tpr
     return best
+
+
+# --- K2A v3 (approved 2026-12-14): screen on the dev clips, register, then one held-out run. ---
+
+
+def _desc(x: float) -> float:
+    """Sort key for descending order with NaN (no data) last."""
+    return math.inf if math.isnan(x) else -x
+
+
+def registered_v3(scores: dict[str, tuple[int | None, float, float]]) -> str | None:
+    """The v3 code registered for the held-out run. scores: method -> (pooled rule t, pooled
+    leave-one-category-out dark TPR, TPR at t). Among the k2a_v3 grid codes (dct apart) that get
+    a rule t: the highest dark TPR, then the highest TPR at t, then name order; None if none."""
+    ok = [n for n, (t, _, _) in scores.items() if n.startswith(V3) and n != DCT and t is not None]
+    return min(ok, key=lambda n: (_desc(scores[n][1]), _desc(scores[n][2]), n), default=None)
+
+
+def heldout_pass(neg: np.ndarray, same: np.ndarray, t: int, max_far=MAX_FAR) -> bool:
+    """A registered (method, t) passes the held-out run: no unrelated pair (same False) within t
+    (a tie at t is a match) and a false-accept rate over all negatives, same clip included,
+    <= max_far. No negatives: no pass."""
+    return not (neg[~same] <= t).any() and rate(neg, t) <= max_far
+
+
+def system_choice(reg: dict, passed: dict[str, bool]) -> str:
+    """The system's hash: the first registered candidate that passes, in the registered order."""
+    if passed.get("v3"):
+        return f"K2A v3 {reg['v3']['method'].removeprefix(V3)}"
+    if passed.get("dct"):
+        return "DCT-256"
+    if passed.get("phash"):
+        return "pHash-512 (needs a contract change: ask the user)"
+    return "none passes: ask the user"
+
+
+def dark_from_manifest(manifest: list[dict]) -> set[str]:
+    """Held-out dark clips: those the manifest selected for darkness (reason == dark)."""
+    return {r["filename"] for r in manifest if r["reason"] == "dark"}
 
 
 # --- Metrics. Distances are non-negative integers; positives should be the small ones. --------
@@ -396,11 +453,21 @@ def provenance_section(path: str, prov: dict | None) -> list[str]:
     libs = ", ".join(f"{k} {'.'.join(map(str, v))}" for k, v in prov["av_library_versions"].items())
     files = "; ".join(f"{p} sha256 `{sha}`" for p, sha in prov["input_files"].items())
     font = prov["drawtext_font"]
+    run = []
+    if "methods" in prov:  # recorded since the K2A v3 harness
+        srcs = "; ".join(f"{p} `{sha}`" for p, sha in prov["hash_sources"].items())
+        run = [
+            f"- Run: methods {prov['methods']}"
+            + (", hashes only (no verifier parts)" if prov["hashes_only"] else "")
+            + f"; manifest `{prov['manifest']}`; clips from `{prov['videos']}`. Hash sources "
+            f"sha256: {srcs}."
+        ]
     lines += [
         f"- Code: git commit `{prov['git_commit']}`, tracked files "
         + ("**with uncommitted changes**" if prov["git_dirty"] else "clean")
         + f"; experiments/harness.py sha256 `{prov['harness_sha256']}`.",
         f"- Command: `{shlex.join(prov['command'])}`.",
+        *run,
         f"- Inputs: {len(prov['clips'])} clips and {len(prov['fixture_clips'])} fixture clips "
         f"(path and sha256 of each in `{name}`); {files}; uv.lock sha256 "
         f"`{prov['uv_lock_sha256']}`.",
@@ -580,14 +647,126 @@ def plot(data: dict, chosen: str, t_star: int | None, out_dir: str) -> list[str]
     return ["roc_v2_roc.png", "roc_v2_dist.png"]
 
 
+def _check_labels(path: str, conditions: set[str], sources: set[str]) -> None:
+    unknown = (conditions - {"orig", *BENIGN, *PHOTOMETRIC}) | (sources - set(SOURCES))
+    if unknown:
+        raise SystemExit(f"unknown conditions or sources in {path}: {sorted(unknown)}")
+
+
+def intro(
+    path: str, title: str, first: list[dict], m0: dict, prov: dict | None, dark: set[str],
+    manifest: list[dict] | None = None,
+) -> tuple[list[str], list[str]]:  # fmt: skip
+    """The report's title and data paragraph, and the sources present. first: one method's
+    rows (every method has the same segments); m0: its method_data. manifest: the held-out clip
+    list, whose reason column defines the dark subset (None: the dev rule, the darkest clips)."""
+    orig_rows = [r for r in first if r["condition"] == "orig"]
+    n_seg = len({(r["clip"], r["segment"]) for r in orig_rows})
+    sources = [s for s in SOURCES if s in {r["source"] for r in orig_rows}]
+    clips = sorted({r["clip"] for r in orig_rows})
+    cats = sorted({r["category"] for r in first})
+    match = prov_matches(path, prov)
+    record = {
+        None: "no provenance record",
+        True: "matches the run's provenance record",
+        False: "**does not match the run's provenance record**",
+    }[match]
+    lines = [
+        f"# {title}",
+        "",
+        f"Data: `{os.path.basename(path)}` (sha256 `{_sha(path)}`; {record}).",
+        f"{len(clips)} clips in {len(cats)} categories; {n_seg} full 10 s segments, each as "
+        f"{', '.join(sources)} footage.",
+        "Pairs: a positive is a segment and its own benign copy in the same source; a negative is "
+        "two original segments of one source only (no mixed-exposure pairs), and the "
+        f"{len(sources)} sources are pooled.",
+    ]
+    if manifest is None:
+        lumas = sorted({float(r["clip_luma"]) for r in orig_rows if r["clip"] in dark})
+        luma = f"{_f(lumas[0], 1)} to {_f(lumas[-1], 1)}" if lumas else "n/a"
+        # the record's clip list only if it describes this CSV
+        skipped, source = unranked(set(clips), prov if match else None)
+        if match is False:
+            source += ", since the run's record does not match this CSV"
+        lines.append(
+            f"Dark subset: the {len(dark)} darkest eligible clips (at least one full segment), "
+            f"ranked by the mean 32x32 luma of each clip's first 10 s only (v2_precheck's measure;"
+            f" {luma}), plus every low-light segment. Not ranked (no full 10 s segment, so no "
+            "rows): "
+            + ("unknown" if skipped is None else ", ".join(skipped) or "none")
+            + f" (input list: {source})."
+        )
+    else:
+        lines.append(
+            "Dark subset: the clips the manifest selected for darkness (reason = dark; "
+            f"{len(dark & set(clips))} with rows), plus every low-light segment."
+        )
+    lines += [
+        f"Positives: {m0['pos'].size} (same segment after {', '.join(BENIGN)}). Negatives: "
+        f"{m0['neg'].size} pairs of different segments within one source, same clip included "
+        f"({int((~m0['same']).sum())} unrelated = different clips, {int(m0['same'].sum())} "
+        "same-clip). A match is distance <= t.",
+    ]
+    if _subset(cats, clips):
+        lines += ["", f"**SUBSET RUN ({len(clips)} clips): not a study result.**"]
+    return lines, sources
+
+
+def _subset(cats, clips) -> bool:
+    return len(cats) < 6 or len(clips) < 50
+
+
+def method_head(held: str = "Held-out") -> list[str]:
+    return [
+        f"| Method | Bits | Set bits {' / '.join(SOURCES)} | AUC | d' | EER | Min unrelated | "
+        f"Min same-clip | Max benign | Rule t | FAR at t | TPR at t | {held} TPR | "
+        f"{held} dark TPR |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+
+
+def method_row(name: str, m: dict, bits: int, t: int | None, folds: list[dict]) -> str:
+    """One method's row of the all-methods table."""
+    sb = " / ".join(
+        _f(float(m["set_bits"][m["set_src"] == s].mean()), 1)
+        if (m["set_src"] == s).any()
+        else "n/a"
+        for s in SOURCES
+    )
+    mx = "/".join(_max(m["pos"][m["pos_cond"] == k]) for k in BENIGN)
+    return (
+        f"| {name} | {bits} | {sb} | {_f(auc(m['pos'], m['neg']))} | "
+        f"{_f(d_prime(m['pos'], m['neg']), 2)} | {_pct(eer(m['pos'], m['neg']))} | "
+        f"{_min(m['neg'][~m['same']])} | {_min(m['neg'][m['same']])} | {mx} | {_t(t)} | "
+        f"{_at(m['neg'], t)} | {_at(m['pos'], t)} | "
+        f"{_pct(pooled(folds, 'tp', 'pos'))} | "
+        f"{_pct(pooled(folds, 'tp_dark', 'dark'))} |"
+    )
+
+
+COLLISION_HEAD = [
+    "| Method | Source | Negatives | Min unrelated | Min same-clip | Unrelated at 0 bits |",
+    "|---|---|---|---|---|---|",
+]
+
+
+def collision_rows(name: str, m: dict, sources: list[str]) -> list[str]:
+    """Per source: its negatives, closest unrelated and same-clip pairs, unrelated at 0 bits."""
+    out = []
+    for s in sources:
+        here = m["neg_src"] == s
+        u = m["neg"][here & ~m["same"]]
+        out.append(
+            f"| {name} | {s} | {int(here.sum())} | {_min(u)} | "
+            f"{_min(m['neg'][here & m['same']])} | {int((u == 0).sum())} |"
+        )
+    return out
+
+
 def report(path: str, out_dir: str) -> str:
     with open(path, newline="") as f:
         rows = list(csv.DictReader(f))
-    unknown = {r["condition"] for r in rows} - {"orig", *BENIGN, *PHOTOMETRIC}
-    unknown |= {r["source"] for r in rows} - set(SOURCES)
-    if unknown:
-        raise SystemExit(f"unknown conditions or sources in {path}: {sorted(unknown)}")
-    sha = _sha(path)
+    _check_labels(path, {r["condition"] for r in rows}, {r["source"] for r in rows})
     prov = load_provenance(path)
     dark = dark_clips(rows)
     cats = sorted({r["category"] for r in rows})
@@ -606,46 +785,8 @@ def report(path: str, out_dir: str) -> str:
     cname = f"k2a_v2_{chosen}"
     c, t_star = data.get(cname), rule_t.get(cname)
     m0 = data[methods[0]]  # pair counts are the same for every method
-
-    orig_rows = [r for r in by_method[methods[0]] if r["condition"] == "orig"]
-    n_seg = len({(r["clip"], r["segment"]) for r in orig_rows})
-    sources = [s for s in SOURCES if s in {r["source"] for r in orig_rows}]
-    clips = sorted({r["clip"] for r in orig_rows})
-    lumas = sorted({float(r["clip_luma"]) for r in orig_rows if r["clip"] in dark})
-    luma = f"{_f(lumas[0], 1)} to {_f(lumas[-1], 1)}" if lumas else "n/a"
-    match = prov_matches(path, prov)
-    # the record's clip list only if it describes this CSV
-    skipped, source = unranked(set(clips), prov if match else None)
-    if match is False:
-        source += ", since the run's record does not match this CSV"
-    record = {
-        None: "no provenance record",
-        True: "matches the run's provenance record",
-        False: "**does not match the run's provenance record**",
-    }[match]
-    lines = [
-        "# K2A v2 ROC study (iteration 2, Stage 3)",
-        "",
-        f"Data: `{os.path.basename(path)}` (sha256 `{sha}`; {record}).",
-        f"{len(clips)} clips in {len(cats)} categories; {n_seg} full 10 s segments, each as "
-        f"{', '.join(sources)} footage.",
-        "Pairs: a positive is a segment and its own benign copy in the same source; a negative is "
-        "two original segments of one source only (no mixed-exposure pairs), and the "
-        f"{len(sources)} sources are pooled.",
-        f"Dark subset: the {len(dark)} darkest eligible clips (at least one full segment), ranked "
-        f"by the mean 32x32 luma of each clip's first 10 s only (v2_precheck's measure; {luma}), "
-        "plus every low-light segment. Not ranked (no full 10 s segment, so no rows): "
-        + ("unknown" if skipped is None else ", ".join(skipped) or "none")
-        + f" (input list: {source}).",
-    ]
-    lines += [
-        f"Positives: {m0['pos'].size} (same segment after {', '.join(BENIGN)}). Negatives: "
-        f"{m0['neg'].size} pairs of different segments within one source, same clip included "
-        f"({int((~m0['same']).sum())} unrelated = different clips, {int(m0['same'].sum())} "
-        "same-clip). A match is distance <= t.",
-    ]
-    if len(cats) < 6 or len(clips) < 50:
-        lines += ["", f"**SUBSET RUN ({len(clips)} clips): not a study result.**"]
+    title = "K2A v2 ROC study (iteration 2, Stage 3)"
+    lines, sources = intro(path, title, by_method[methods[0]], m0, prov, dark)
     if c is None:
         decision = (
             f"**Chosen: variant {chosen}, no data.** The rule keeps {KEEP_VARIANT} unless another "
@@ -688,28 +829,9 @@ def report(path: str, out_dir: str) -> str:
         + "). Rates at t are n/a without a threshold; held-out rates count a fold without one as "
         "matching nothing.",
         "",
-        f"| Method | Bits | Set bits {' / '.join(SOURCES)} | AUC | d' | EER | Min unrelated | "
-        "Min same-clip | Max benign | Rule t | FAR at t | TPR at t | Held-out TPR | "
-        "Held-out dark TPR |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        *method_head(),
     ]
-    for name in methods:
-        m, t = data[name], rule_t[name]
-        sb = " / ".join(
-            _f(float(m["set_bits"][m["set_src"] == s].mean()), 1)
-            if (m["set_src"] == s).any()
-            else "n/a"
-            for s in SOURCES
-        )
-        mx = "/".join(_max(m["pos"][m["pos_cond"] == k]) for k in BENIGN)
-        lines.append(
-            f"| {name} | {bits[name]} | {sb} | {_f(auc(m['pos'], m['neg']))} | "
-            f"{_f(d_prime(m['pos'], m['neg']), 2)} | {_pct(eer(m['pos'], m['neg']))} | "
-            f"{_min(m['neg'][~m['same']])} | {_min(m['neg'][m['same']])} | {mx} | {_t(t)} | "
-            f"{_at(m['neg'], t)} | {_at(m['pos'], t)} | "
-            f"{_pct(pooled(folds[name], 'tp', 'pos'))} | "
-            f"{_pct(pooled(folds[name], 'tp_dark', 'dark'))} |"
-        )
+    lines += [method_row(n, data[n], bits[n], rule_t[n], folds[n]) for n in methods]
     lines += [
         "",
         "## Collisions per source",
@@ -718,18 +840,9 @@ def report(path: str, out_dir: str) -> str:
         "its closest unrelated and same-clip pairs, and its unrelated pairs at 0 bits (identical "
         "hashes of two different clips).",
         "",
-        "| Method | Source | Negatives | Min unrelated | Min same-clip | Unrelated at 0 bits |",
-        "|---|---|---|---|---|---|",
+        *COLLISION_HEAD,
     ]
-    for name in methods:
-        m = data[name]
-        for s in sources:
-            here = m["neg_src"] == s
-            u = m["neg"][here & ~m["same"]]
-            lines.append(
-                f"| {name} | {s} | {int(here.sum())} | {_min(u)} | "
-                f"{_min(m['neg'][here & m['same']])} | {int((u == 0).sum())} |"
-            )
+    lines += [x for n in methods for x in collision_rows(n, data[n], sources)]
     lines += [
         "",
         "## Dark subset",
@@ -811,14 +924,362 @@ def report(path: str, out_dir: str) -> str:
     return text
 
 
+# --- K2A v3 reports. --------------------------------------------------------------------------
+
+
+def load_by_method(path: str) -> tuple[list[str], dict[str, list[tuple]]]:
+    """The CSV's columns and its rows (tuples) per method, methods in first-seen order.
+    Repeated values are interned: a v3 held-out CSV has about 800k rows."""
+    with open(path, newline="") as f:
+        reader = csv.reader(f)
+        cols = next(reader)
+        mi, hi = cols.index("method"), cols.index("hash")
+        groups: dict[str, list[tuple]] = {}
+        for r in reader:
+            groups.setdefault(r[mi], []).append(
+                tuple(x if k == hi else sys.intern(x) for k, x in enumerate(r))
+            )
+    if not groups:
+        raise SystemExit(f"no rows in {path}")
+    ci, si = cols.index("condition"), cols.index("source")
+    every = [r for g in groups.values() for r in g]
+    _check_labels(path, {r[ci] for r in every}, {r[si] for r in every})
+    # every method must hold the same rows, so clips, categories and darkness from one hold
+    key = [cols.index(c) for c in ("source", "category", "clip", "segment", "clip_luma",
+                                   "condition")]  # fmt: skip
+    ref_name, ref = None, None
+    for name, g in groups.items():
+        rows = [tuple(r[i] for i in key) for r in g]
+        here = set(rows)
+        if len(here) != len(rows):
+            raise SystemExit(f"{path}: {name} repeats a (source, clip, segment, condition) row")
+        if ref is None:
+            ref_name, ref = name, here
+        elif here != ref:
+            raise SystemExit(
+                f"{path}: {name} does not cover the same (source, category, clip, segment, "
+                f"clip_luma, condition) rows as {ref_name}"
+            )
+    return cols, groups
+
+
+def coverage(
+    path: str, prov: dict | None, clips: set[str], manifest: str
+) -> tuple[list[str], list[str], list[str]]:
+    """Is the CSV at path a complete, recorded run of the manifest? Returns (why not, manifest
+    clips the run's record lists but without rows, i.e. no full 10 s segment, manifest clips not
+    in the run). Nothing is decoded: the record's clip list says which clips the run was given."""
+    with open(manifest, newline="") as f:
+        names = [r["filename"] for r in csv.DictReader(f)]
+    why, ran = [], set()
+    if prov is None:
+        why.append("the run has no provenance record")
+    elif not prov_matches(path, prov):
+        why.append("the run's provenance record does not match this CSV")
+    else:
+        ran = {os.path.basename(p) for p in prov["clips"]}
+        if _sha(manifest) not in prov["input_files"].values():
+            why.append(
+                f"the run's record does not list `{os.path.basename(manifest)}` (this sha256) as "
+                "its clip list"
+            )
+        opts = [a.split("=")[0] for a in prov["command"]]
+        if any(len(o) > 2 and "--limit".startswith(o) for o in opts):  # argparse takes prefixes
+            why.append("the run used --limit")
+    no_rows = [n for n in names if n not in clips and n in ran]
+    absent = [n for n in names if n not in clips and n not in ran]
+    if absent:
+        why.append(f"{len(absent)} of {len(names)} manifest clips are not in the run")
+    return why, no_rows, absent
+
+
+def _rows(cols: list[str], group: list[tuple]) -> list[dict]:
+    return [dict(zip(cols, r, strict=True)) for r in group]
+
+
+def _candidate(name: str, t: int | None) -> dict | None:
+    return None if t is None else {"method": name, "t": t}
+
+
+def _registered_line(k: int, label: str, name: str, stats: dict) -> str:
+    if name not in stats:
+        return f"{k}. {label} (`{name}`): **not registered** (no rows)."
+    s = stats[name]
+    if s["t"] is None:
+        return f"{k}. {label} (`{name}`): **not registered** (no threshold under the rule)."
+    return (
+        f"{k}. {label} (`{name}`): t = {s['t']} (TPR at t {_pct(s['tpr'])}, leave-one-category-"
+        f"out dark TPR {_pct(s['dark'])})."
+    )
+
+
+def study_v3_dev(path: str, out_dir: str) -> str:
+    """The v3 dev screening (roc_v3_dev.md) and the registration for the held-out run
+    (roc_v3_dev_registration.json)."""
+    cols, groups = load_by_method(path)  # every method covers the same rows
+    missing = [n for n in (*(V3 + v for v in hash_v3.VARIANTS), "phash") if n not in groups]
+    if missing:
+        raise SystemExit(
+            f"{path} lacks {len(missing)} registration candidates (first: {missing[0]}): a "
+            "registration needs every k2a_v3 code and phash"
+        )
+    methods = list(groups)
+    first = _rows(cols, groups[methods[0]])
+    clips = {r["clip"] for r in first}
+    with open(RESULTS, newline="") as f:
+        stray = sorted(clips - {r["filename"] for r in csv.DictReader(f)})
+    if stray:  # registering from held-out clips would void the held-out test
+        raise SystemExit(f"{len(stray)} clips of {path} are not dev clips, first: {stray[0]}")
+    prov, dark = load_provenance(path), dark_clips(first)
+    why, _, _ = coverage(path, prov, clips, RESULTS)
+    cats = sorted({r["category"] for r in first})
+    title = "K2A v3 dev screening (iteration 2)"
+    lines, sources = intro(path, title, first, method_data(first, dark), prov, dark)
+    stats = {}
+    for name in methods:  # one method's pair data at a time: all of them need gigabytes
+        rows = first if name == methods[0] else _rows(cols, groups[name])
+        bits = int(rows[0]["bits"])
+        m = method_data(rows, dark)
+        t, folds = threshold(m, bits, cats), loco(m, bits, cats)
+        stats[name] = {
+            "t": t,
+            "dark": pooled(folds, "tp_dark", "dark"),
+            "tpr": NAN if t is None else rate(m["pos"], t),
+            "row": method_row(name, m, bits, t, folds),
+            "collisions": collision_rows(name, m, sources),
+        }
+    grid = sorted(  # codes with a rule t first, so the registered code (if any) leads
+        (n for n in methods if n.startswith(V3) and n != DCT),
+        key=lambda n: (stats[n]["t"] is None, _desc(stats[n]["dark"]), _desc(stats[n]["tpr"]), n),
+    )
+    winner = registered_v3({n: (s["t"], s["dark"], s["tpr"]) for n, s in stats.items()})
+    t_of = {n: s["t"] for n, s in stats.items()}
+    reg = {
+        "v3": None if winner is None else _candidate(winner, t_of[winner]),
+        "dct": _candidate(DCT, t_of.get(DCT)),
+        "phash": _candidate("phash", t_of.get("phash")),
+        "dev_csv": os.path.basename(path),
+        "dev_csv_sha256": _sha(path),
+        "subset_run": bool(why),  # the held-out report makes no decision from such a file
+        "subset_reasons": why,
+        "dev_rule_t": t_of,  # every method's dev rule t: the exploratory held-out table only
+    }
+    v3_line = (
+        _registered_line(1, f"K2A v3 {winner.removeprefix(V3)}", winner, stats)
+        if winner
+        else f"1. K2A v3 ({len(grid)} grid codes): **none registered**: no grid code gets a "
+        "threshold under the rule."
+    )
+    lines += [
+        "",
+        "## Registration for the held-out run",
+        "",
+        "Rule (registered 2026-12-13, unchanged): for every method, the largest t with zero "
+        "unrelated matches in every leave-one-category-out fold and a false-accept rate over all "
+        f"negatives (same-clip pairs included) <= {MAX_FAR:.1%}. The v3 code: among the grid "
+        "codes (dct apart) that get a t, the highest pooled leave-one-category-out (LOCO) dark "
+        "TPR, then the highest TPR at t, then name order; dct and pHash-512 are registered at "
+        "their own rule t. LOCO here is within these dev clips, not the held-out set. The "
+        "held-out run tests the candidates once, in this order; the first that passes is the "
+        "system's hash.",
+        "",
+        v3_line,
+        _registered_line(2, "DCT-256", DCT, stats),
+        _registered_line(3, "pHash-512", "phash", stats),
+        "",
+        "Written to `roc_v3_dev_registration.json` with this CSV's sha256. Commit it before the "
+        "held-out set is hashed.",
+        *(
+            [
+                "",
+                "**SUBSET / INCOMPLETE DEV RUN: the registration is marked subset_run, and the "
+                "held-out report makes no decision from it.** Why: " + "; ".join(why) + ".",
+            ]
+            if why
+            else []
+        ),
+        "",
+        f"## All methods ({', '.join(sources)} pooled)",
+        "",
+        "Columns as in roc_v2.md; LOCO = leave-one-category-out within the dev clips. The other "
+        "methods first, in CSV order, then the grid codes: those with a rule t first, then by LOCO "
+        "dark TPR, TPR at t and name.",
+        "",
+        *method_head("LOCO"),
+        *(stats[n]["row"] for n in methods if n not in grid),
+        *(stats[n]["row"] for n in grid),
+        "",
+        "## Factor summary (grid codes)",
+        "",
+        "Grid code = `<norm>.<ref>.<second>.<pattern>` (k2a/hash_v3.py). Per factor and level: "
+        "the grid codes with that level, how many get a rule threshold, and the best and median "
+        "LOCO dark TPR over them (codes without dark data left out).",
+        "",
+        "| Factor | Level | Codes | With a threshold | Best LOCO dark TPR | Median LOCO dark TPR |",
+        "|---|---|---|---|---|---|",
+    ]
+    for k, (factor, levels) in enumerate(zip(FACTORS, LEVELS, strict=True)):
+        for level in levels:
+            codes = [n for n in grid if n.removeprefix(V3).split(".")[k] == level]
+            if not codes:
+                continue
+            tprs = [stats[n]["dark"] for n in codes if not math.isnan(stats[n]["dark"])]
+            lines.append(
+                f"| {factor} | {level} | {len(codes)} | "
+                f"{sum(stats[n]['t'] is not None for n in codes)} | "
+                f"{_pct(max(tprs, default=NAN))} | "
+                f"{_pct(float(np.median(tprs)) if tprs else NAN)} |"
+            )
+    shown = dict.fromkeys([*grid[:5], DCT, "phash", "k2a_v2_d"])  # grid[0]: the registered code
+    lines += [
+        "",
+        "## Collisions per source (top 5 grid codes in table order, dct, pHash, v2 d)",
+        "",
+        *COLLISION_HEAD,
+        *(x for n in shown if n in stats for x in stats[n]["collisions"]),
+    ]
+    lines += provenance_section(path, prov)
+    text = "\n".join(lines) + "\n"
+    with open(os.path.join(out_dir, "roc_v3_dev.md"), "w") as f:
+        f.write(text)
+    with open(os.path.join(out_dir, "roc_v3_dev_registration.json"), "w") as f:
+        json.dump(reg, f, indent=2)
+        f.write("\n")
+    return text
+
+
+def study_v3_heldout(path: str, out_dir: str, registration: str, manifest: str) -> str:
+    """The held-out run (roc_v3_heldout.md): each registered (method, t) tested once."""
+    with open(registration) as f:
+        reg = json.load(f)
+    with open(manifest, newline="") as f:
+        man = list(csv.DictReader(f))
+    if not man or "reason" not in man[0]:
+        raise SystemExit(f"{manifest}: no rows or no reason column (random | dark)")
+    cols, groups = load_by_method(path)  # every method covers the same rows
+    methods = list(groups)
+    first = _rows(cols, groups[methods[0]])
+    clips = {r["clip"] for r in first}
+    stray = sorted(clips - {r["filename"] for r in man})
+    if stray:
+        raise SystemExit(f"{len(stray)} clips of {path} are not in {manifest}, first: {stray[0]}")
+    cands = {k: reg[k] for k in ("v3", "dct", "phash") if reg.get(k)}
+    absent = [c["method"] for c in cands.values() if c["method"] not in groups]
+    if absent:
+        raise SystemExit(f"registered methods without rows in {path}: {absent}")
+    prov, dark = load_provenance(path), dark_from_manifest(man)
+    why, no_rows, not_run = coverage(path, prov, clips, manifest)
+    if reg.get("subset_run"):
+        why.append("the registration comes from a subset or incomplete dev run")
+    recorded = (prov.get("registration") or {}) if prov_matches(path, prov) else None
+    if recorded is not None and recorded.get("sha256") != _sha(registration):
+        why.append("the run's record does not name this registration file (sha256)")
+    title = "K2A v3 held-out run (iteration 2)"
+    lines, _ = intro(path, title, first, method_data(first, dark), prov, dark, man)
+    dev_t = reg.get("dev_rule_t", {})
+    tested, explore = {}, []
+    for name in methods:  # one method's pair data at a time
+        rows = first if name == methods[0] else _rows(cols, groups[name])
+        m = method_data(rows, dark)
+        u = m["neg"][~m["same"]]
+        for key, c in cands.items():
+            if c["method"] == name:
+                t = c["t"]
+                n_fa = int((m["neg"] <= t).sum())
+                tested[key] = (
+                    f"| {key} | `{name}` | {t} | {_pct(rate(m['pos'], t))} | "
+                    f"{_pct(rate(m['pos'][m['pos_dark']], t))} | {int((u <= t).sum())} | "
+                    f"{_pct(rate(m['neg'], t))} ({n_fa}/{m['neg'].size}) | ",
+                    heldout_pass(m["neg"], m["same"], t),
+                )
+        t = dev_t.get(name)
+        cells = [f"{_pct(rate(m['neg'], x))} / {_pct(rate(m['pos'], x))}" for x in HELDOUT_GRID]
+        at = "n/a" if t is None else f"{_pct(rate(m['neg'], t))} / {_pct(rate(m['pos'], t))}"
+        explore.append(
+            f"| {name} | {_min(u)} | {_min(m['neg'][m['same']])} | {' | '.join(cells)} | "
+            f"{_t(t)} | {at} |"
+        )
+    passed = {k: ok for k, (_, ok) in tested.items()}
+    lines += [
+        "",
+        f"Registration: `{os.path.basename(registration)}` (sha256 `{_sha(registration)}`), "
+        f"from dev CSV `{reg['dev_csv']}` (sha256 `{reg['dev_csv_sha256']}`)"
+        + (
+            f"; the run's record names `{recorded['path']}` from commit `{recorded['commit']}`."
+            if recorded
+            else "."
+        ),
+        f"Manifest: `{os.path.basename(manifest)}` (sha256 `{_sha(manifest)}`). "
+        f"{len(clips)} of {len(man)} manifest clips have rows; in the run's record but without "
+        f"a full 10 s segment: {', '.join(no_rows) or 'none'}; not in the run: "
+        + (", ".join(not_run[:10]) or "none")
+        + (f" and {len(not_run) - 10} more" if len(not_run) > 10 else "")
+        + ".",
+        "",
+        "## Decision",
+        "",
+        "Each registered (method, t) is tested once on the held-out clips. It passes with zero "
+        "unrelated matches (pairs of two different clips within t; a tie at t is a match) and a "
+        f"false-accept rate over all held-out negatives, same-clip pairs included, <= "
+        f"{MAX_FAR:.1%}. The first candidate that passes, in the registered order, is the "
+        "system's hash.",
+        "",
+        "| Candidate | Method | t | TPR | Dark TPR | Unrelated matches | FAR (all negatives) | "
+        "Pass |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for key in ("v3", "dct", "phash"):
+        if key in tested:
+            row, ok = tested[key]
+            lines.append(row + ("**yes**" if ok else "no") + " |")
+        else:
+            lines.append(f"| {key} | not registered | - | - | - | - | - | no |")
+    decision = (
+        "**SUBSET / INCOMPLETE RUN: no decision.** Why: " + "; ".join(why) + "."
+        if why
+        else f"**Decision: {system_choice(reg, passed)}**"
+    )
+    lines += [
+        "",
+        decision,
+        "",
+        "## Exploratory: every method (not used for the decision)",
+        "",
+        "Held-out closest pairs, and FAR / TPR at fixed thresholds and at each method's dev rule "
+        "t (from the registration file; none when the dev rule gave none). Looking at these does "
+        "not change the decision above.",
+        "",
+        "| Method | Min unrelated | Min same-clip | "
+        + " | ".join(f"t = {x}" for x in HELDOUT_GRID)
+        + " | Dev rule t | At dev rule t |",
+        "|---|---|---|" + "---|" * len(HELDOUT_GRID) + "---|---|",
+        *explore,
+    ]
+    lines += provenance_section(path, prov)
+    text = "\n".join(lines) + "\n"
+    with open(os.path.join(out_dir, "roc_v3_heldout.md"), "w") as f:
+        f.write(text)
+    return text
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("csv", nargs="?", default=os.path.join(ROOT, "experiments", "results_v2.csv"))
     ap.add_argument("--out-dir", help="default: the CSV's folder")
+    ap.add_argument("--study", choices=("v2", "v3-dev", "v3-heldout"), default="v2")
+    ap.add_argument("--registration", help="v3-heldout: the dev run's registration JSON")
+    ap.add_argument("--manifest", help="v3-heldout: the held-out clip list (reason column)")
     args = ap.parse_args()
+    if args.study == "v3-heldout" and not (args.registration and args.manifest):
+        ap.error("--study v3-heldout needs --registration and --manifest")
     out_dir = args.out_dir or os.path.dirname(os.path.abspath(args.csv))
     os.makedirs(out_dir, exist_ok=True)
-    print(report(args.csv, out_dir))
+    if args.study == "v2":
+        print(report(args.csv, out_dir))
+    elif args.study == "v3-dev":
+        print(study_v3_dev(args.csv, out_dir))
+    else:
+        print(study_v3_heldout(args.csv, out_dir, args.registration, args.manifest))
 
 
 if __name__ == "__main__":

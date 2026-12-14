@@ -7,7 +7,9 @@ about -3.3 stops). Each segment is then processed
 (benign: CRF 23, CRF 28, half-size downscale; photometric, original footage only: bright, darken,
 text overlay),
 every file is decoded once, and hashed with K2A v1, K2A v2 variants a-e, and pHash / dHash /
-aHash on each bucket's middle frame (8 x 64 bits).
+aHash on each bucket's middle frame (8 x 64 bits). --methods v3 adds every k2a/hash_v3.py
+variant (k2a_v3_<variant>, 256 bits), from a second decode of each file kept in its own cache;
+its rows follow the v2 methods' rows of each file, so a v3 CSV without them is the v2 CSV.
 
 Writes one long CSV, one row per (source, clip, segment, condition, method): the hash, its set
 bits and its distance to the same segment's original. Negative distances (every other original
@@ -25,13 +27,22 @@ Two verifier parts run server/verify.py's own steps (as server/api.py does) and 
   scored by make_exports.check(), the oracle.
 - <out>_provenance.json: how the three files were made (git commit, command, input manifest,
   their sha256s, ffmpeg / libx264 / PyAV builds, verifier settings); analyze.py reports it.
+--hashes-only skips the two verifier parts (and the fixture) and writes only <out> and
+<out>_provenance.json.
 
-Usage:  uv run --extra exp python experiments/harness.py [--limit N] [--out PATH] [--workers N]
+Usage:  uv run --extra exp python experiments/harness.py --out PATH [--limit N] [--workers N]
+            [--manifest CSV] [--videos DIR] [--methods v2|v3] [--hashes-only]
+            [--registration JSON]
+        The clip list (category, filename; an optional sha256 column is checked against each
+        clip) defaults to experiments/results.csv, the clips folder to test_videos/. A list
+        with a reason column is the held-out set: it needs --registration, committed and
+        unmodified (check_registration); the provenance records its path, sha256 and commit.
 Cache:  experiments/.cache/roc_v2/; delete it to start from scratch. Every key holds the input
         sha256s and the code that makes the entry. Cuts, encodes and uploads: + their ffmpeg args
         and tools() (full ffmpeg -version, libx264 build, overlay font file); per-file tracks:
-        + hash_code() and the baseline functions; exports: + tools(), hash_code(), SEGMENTS and
-        make_exports.py, edge/segments.py, k2a/record.py.
+        + hash_code() and the baseline functions; v3 digests (track_v3/): + v3_code() and
+        track_v3; exports: + tools(), hash_code(), SEGMENTS and make_exports.py,
+        edge/segments.py, k2a/record.py.
 """
 
 import argparse
@@ -65,12 +76,19 @@ from v2_precheck import track as precheck_track  # clip darkness exactly as the 
 from edge.segments import describe
 from k2a import hash_v1
 from k2a import hash_v2 as h
+from k2a import hash_v3 as h3
 from k2a.video import iter_frames
 from server import verify
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESULTS = os.path.join(ROOT, "experiments", "results.csv")
-PROTECTED = {RESULTS, os.path.join(ROOT, "experiments", "robustness_results.csv")}
+VIDEOS = "test_videos"
+# verified ground truth and the committed first run (5cd9acd): never written by a run
+PROTECTED = {
+    os.path.join(ROOT, "experiments", name)
+    for name in ("results.csv", "robustness_results.csv", "results_v2.csv",
+                 "results_v2_samecam.csv", "results_v2_spans.csv", "results_v2_provenance.json")
+}  # fmt: skip
 CACHE = os.path.join(ROOT, "experiments", ".cache", "roc_v2")
 FOLDER = {"Normal": "Normal_Videos_for_Event_Recognition"}
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "same_camera_negatives.json")
@@ -89,7 +107,12 @@ SOURCES = {
 }
 BASELINES = {"phash": imagehash.phash, "dhash": imagehash.dhash, "ahash": imagehash.average_hash}
 METHODS = ("k2a_v1", *(f"k2a_v2_{v}" for v in h.VARIANTS), *BASELINES)
-BITS = {"k2a_v1": 64, **{f"k2a_v2_{v}": 256 for v in h.VARIANTS}, **dict.fromkeys(BASELINES, 512)}
+V3_METHODS = tuple(f"k2a_v3_{v}" for v in h3.VARIANTS)
+METHOD_SETS = {"v2": METHODS, "v3": METHODS + V3_METHODS}
+BITS = {
+    "k2a_v1": 64, **{f"k2a_v2_{v}": 256 for v in h.VARIANTS}, **dict.fromkeys(BASELINES, 512),
+    **dict.fromkeys(V3_METHODS, 256),
+}  # fmt: skip
 COLUMNS = (
     "source", "category", "clip", "segment", "clip_luma", "condition", "method",
     "bits", "set_bits", "distance", "frames", "hash",
@@ -265,6 +288,37 @@ def track(path: str) -> dict:
     return out
 
 
+@functools.cache
+def v3_code() -> str:
+    """What every v3 digest depends on: k2a/hash_v3.py, the hash_v2 code it reuses, the decoder,
+    and the decoding package versions and FFmpeg libraries PyAV runs."""
+    srcs = (h3.__file__, h.__file__, inspect.getsourcefile(iter_frames))
+    pkgs = {p: packages()[p] for p in ("av", "opencv-python-headless", "numpy")}
+    return _key(*map(_sha, srcs), json.dumps([pkgs, av.library_versions], sort_keys=True))
+
+
+def track_v3(path: str) -> dict[str, str]:
+    """Decode once: every hash_v3 variant's 0x digest, buckets anchored at the first frame as in
+    hashes() (cached; digests only, no per-frame bits)."""
+    key = _key(_sha(path), v3_code(), inspect.getsource(track_v3))
+    dst = os.path.join(CACHE, "track_v3", key + ".json")
+    if os.path.exists(dst):
+        with open(dst) as f:
+            return json.load(f)
+    pts, grays = [], []
+    for t, gray in iter_frames(path):
+        pts.append(t)
+        grays.append(gray)
+    if not pts:
+        raise ValueError(f"no frames decoded from {path}")
+    out = {v: h.digest(h.buckets(pts, b, pts[0])[0]) for v, b in h3.track_bits(grays, pts).items()}
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    with open(dst + ".part", "w") as f:
+        json.dump(out, f)
+    os.replace(dst + ".part", dst)
+    return out
+
+
 def hashes(tr: dict) -> dict[str, str]:
     """Every method's hash of one file, as 0x-hex; v2 buckets are anchored at the first frame."""
     out = {"k2a_v1": tr["k2a_v1"]}
@@ -411,10 +465,8 @@ def spans_clip(src: str) -> list[tuple]:
     return result
 
 
-def clip_path(row: dict) -> str:
-    return os.path.join(
-        ROOT, "test_videos", FOLDER.get(row["category"], row["category"]), row["filename"]
-    )
+def clip_path(row: dict, videos: str = VIDEOS) -> str:
+    return os.path.join(ROOT, videos, FOLDER.get(row["category"], row["category"]), row["filename"])
 
 
 def category_of(path: str) -> str:
@@ -422,42 +474,57 @@ def category_of(path: str) -> str:
     return next((c for c, f in FOLDER.items() if f == folder), folder)
 
 
-def process_clip(row: dict) -> dict:
+def process_clip(
+    row: dict, videos: str = VIDEOS, methods: tuple[str, ...] = METHODS, hashes_only: bool = False
+) -> dict:
     """One clip: hash rows, same-camera rows, span rows, full segments kept, seconds per part."""
     start = time.monotonic()
-    src = clip_path(row)
+    src = clip_path(row, videos)
     luma = f"{precheck_track(src)[1]:.3f}"
     segs = {s: [p for p, _, _ in cut(src, pre)][:SEGMENTS] for s, (pre, _) in SOURCES.items()}
-    rows, kept = [], 0
+    v3 = any(m in V3_METHODS for m in methods)
+    rows, kept, v3_s = [], 0, 0.0
     for i in range(min(len(v) for v in segs.values())):
         orig = {s: track(segs[s][i]) for s in SOURCES}
         if not all(_full(tr["pts"]) for tr in orig.values()):
             continue  # the clip's partial last segment
         kept += 1
         for s, (_, conditions) in SOURCES.items():
-            ref = hashes(orig[s])
-            for cond in ("orig", *conditions):
-                tr = orig[s] if cond == "orig" else track(encode(segs[s][i], CONDITIONS[cond]))
+            for cond in ("orig", *conditions):  # "orig" first: its hashes are the reference
+                path = segs[s][i] if cond == "orig" else encode(segs[s][i], CONDITIONS[cond])
+                tr = orig[s] if cond == "orig" else track(path)
                 hs = hashes(tr)
-                for m in METHODS:
+                if v3:
+                    t0 = time.monotonic()
+                    hs |= {f"k2a_v3_{v}": d for v, d in track_v3(path).items()}
+                    v3_s += time.monotonic() - t0
+                if cond == "orig":
+                    ref = hs
+                for m in methods:
                     a, b = int(hs[m], 16), int(ref[m], 16)
                     rows.append(
                         (s, row["category"], row["filename"], i, luma, cond, m, BITS[m],
                          a.bit_count(), (a ^ b).bit_count(), len(tr["pts"]), hs[m])
                     )  # fmt: skip
-    secs = {"hashes": time.monotonic() - start}
+    secs = {"hashes": time.monotonic() - start} | ({"v3": v3_s} if v3 else {})
+    out = {"rows": rows, "samecam": [], "spans": [], "kept": kept, "secs": secs}
+    if hashes_only:
+        return out
     start = time.monotonic()
-    samecam = samecam_clip(src)
+    out["samecam"] = samecam_clip(src)
     secs["samecam"], start = time.monotonic() - start, time.monotonic()
-    spans = spans_clip(src) if kept == SEGMENTS else []  # the clip is at least 60 s long
+    out["spans"] = spans_clip(src) if kept == SEGMENTS else []  # the clip is at least 60 s long
     secs["spans"] = time.monotonic() - start
-    return {"rows": rows, "samecam": samecam, "spans": spans, "kept": kept, "secs": secs}
+    return out
 
 
-def select(limit: int | None) -> list[dict]:
-    """The clips of results.csv; --limit takes them round-robin across categories."""
-    with open(RESULTS, newline="") as f:
-        rows = [{"category": r["category"], "filename": r["filename"]} for r in csv.DictReader(f)]
+def select(manifest: str, limit: int | None) -> list[dict]:
+    """The clips of the manifest; --limit takes them round-robin across categories."""
+    with open(manifest, newline="") as f:
+        rows = [
+            {k: r[k] for k in ("category", "filename", "sha256") if k in r}
+            for r in csv.DictReader(f)
+        ]
     if limit:
         rank: dict[str, int] = defaultdict(int)
         keyed = []
@@ -468,7 +535,33 @@ def select(limit: int | None) -> list[dict]:
     return rows
 
 
-def provenance(clips: list[dict]) -> dict:
+def check_registration(manifest: str, registration: str | None) -> dict | None:
+    """The pre-registration gate. A manifest with a reason column is the held-out set: its run
+    needs --registration, a file tracked by git and unmodified against HEAD, so the candidates
+    are committed before any held-out clip is hashed. Returns what the provenance records
+    (path, sha256, last commit of the file), or None for a run without one."""
+    with open(manifest, newline="") as f:
+        held_out = "reason" in next(csv.reader(f), [])
+    if registration is None:
+        if held_out:
+            raise SystemExit(f"{manifest} is a held-out manifest: --registration is required")
+        return None
+    path = os.path.abspath(registration)
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", "-C", ROOT, *args], capture_output=True, text=True, timeout=30
+        )
+
+    if git("ls-files", "--error-unmatch", "--", path).returncode:
+        raise SystemExit(f"{registration} is not tracked by git: commit the registration first")
+    if git("diff", "--quiet", "HEAD", "--", path).returncode:
+        raise SystemExit(f"{registration} differs from HEAD: commit the registration first")
+    commit = git("log", "-1", "--format=%H", "--", path).stdout.strip()
+    return {"path": os.path.relpath(path, ROOT), "sha256": _sha(path), "commit": commit}
+
+
+def provenance(clips: list[dict], args: argparse.Namespace) -> dict:
     """How the outputs are made; main() adds their sha256s once they are written."""
 
     def git(*args: str) -> str:
@@ -482,14 +575,22 @@ def provenance(clips: list[dict]) -> dict:
     with open(FIXTURE) as f:
         cases = json.load(f)["cases"]
     fixture = [c["clip"] for c in cases] + [p[0] for c in cases for p in c["upload"] if len(p) == 3]
+    fixture = [] if args.hashes_only else fixture
+    hash_srcs = (hash_v1.__file__, h.__file__, h3.__file__, inspect.getsourcefile(iter_frames))
     return {
         "git_commit": git("rev-parse", "HEAD"),
         "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
         "harness_sha256": _sha(os.path.abspath(__file__)),  # untracked until it is committed
+        "hash_sources": manifest(hash_srcs),  # an untracked k2a/hash_v3.py is not in git_dirty
         "command": sys.argv,
-        "clips": manifest(clip_path(r) for r in clips),
+        "manifest": os.path.relpath(os.path.abspath(args.manifest), ROOT),
+        "videos": args.videos,
+        "methods": args.methods,
+        "hashes_only": args.hashes_only,
+        "clips": manifest(clip_path(r, args.videos) for r in clips),
         "fixture_clips": manifest(os.path.join(ROOT, p) for p in fixture),
-        "input_files": manifest([RESULTS, FIXTURE]),  # the clip selection and the fixture
+        # the clip selection and, unless --hashes-only, the fixture
+        "input_files": manifest([args.manifest] + ([] if args.hashes_only else [FIXTURE])),
         "uv_lock_sha256": _sha(os.path.join(ROOT, "uv.lock")),
         "ffmpeg": ffmpeg_version(),
         "x264": x264_build(),
@@ -505,36 +606,62 @@ def provenance(clips: list[dict]) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--limit", type=int, help="only N clips, round-robin across categories")
-    ap.add_argument("--out", default=os.path.join(ROOT, "experiments", "results_v2.csv"))
+    ap.add_argument("--out", required=True, help="the main CSV; companions are written beside it")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--manifest", default=RESULTS, help="clip list CSV (category, filename)")
+    ap.add_argument("--videos", default=VIDEOS, help="clips folder, relative to the repo root")
+    ap.add_argument("--methods", choices=tuple(METHOD_SETS), default="v2")
+    ap.add_argument("--hashes-only", action="store_true", help="skip the verifier parts")
+    ap.add_argument("--registration", help="committed registration JSON (held-out runs)")
     args = ap.parse_args()
-    if os.path.abspath(args.out) in PROTECTED:
-        raise SystemExit(f"refusing to overwrite {args.out}: it is verified ground truth")
-    clips = select(args.limit)
-    missing = [clip_path(r) for r in clips if not os.path.exists(clip_path(r))]
+    args.manifest = os.path.abspath(args.manifest)
+    base = os.path.splitext(args.out)[0]
+    written = (args.out, *(base + x for x in ("_samecam.csv", "_spans.csv", "_provenance.json")))
+    for p in written:
+        if os.path.abspath(p) in PROTECTED:
+            raise SystemExit(f"refusing to overwrite {p}: it is verified ground truth")
+    registration = check_registration(args.manifest, args.registration)
+    clips = select(args.manifest, args.limit)
+    missing = [clip_path(r, args.videos) for r in clips]
+    missing = [p for p in missing if not os.path.exists(p)]
     if missing:
         raise SystemExit(f"{len(missing)} clips missing, first: {missing[0]}")
-    prov = provenance(clips)  # before the pool: forked workers inherit the cached builds
+    prov = provenance(clips, args)  # before the pool: forked workers inherit the cached builds
+    prov["registration"] = registration
+    bad = [
+        r["filename"]
+        for r in clips
+        if "sha256" in r
+        and prov["clips"][os.path.relpath(clip_path(r, args.videos), ROOT)] != r["sha256"]
+    ]
+    if bad:
+        raise SystemExit(f"{len(bad)} clips differ from the manifest's sha256, first: {bad[0]}")
 
     start = time.monotonic()
+    work = functools.partial(
+        process_clip,
+        videos=args.videos,
+        methods=METHOD_SETS[args.methods],
+        hashes_only=args.hashes_only,
+    )
     with ProcessPoolExecutor(args.workers) as pool:
-        fixture = pool.submit(samecam_fixture)
-        results = list(pool.map(process_clip, clips))
-        fixture = fixture.result()
+        fixture = None if args.hashes_only else pool.submit(samecam_fixture)
+        results = list(pool.map(work, clips))
+        fixture = None if fixture is None else fixture.result()
     wall = time.monotonic() - start
     for r, res in zip(clips, results, strict=True):
         parts = ", ".join(f"{k} {v:.1f} s" for k, v in res["secs"].items())
         print(f"{r['filename']}: {res['kept']} segments, {parts}", file=sys.stderr)
-    base = os.path.splitext(args.out)[0]
-    outputs = [
-        (args.out, COLUMNS, [x for res in results for x in res["rows"]]),
-        (
-            base + "_samecam.csv",
-            SAMECAM_COLUMNS,
-            fixture + [x for r in results for x in r["samecam"]],
-        ),
-        (base + "_spans.csv", SPAN_COLUMNS, [x for res in results for x in res["spans"]]),
-    ]
+    outputs = [(args.out, COLUMNS, [x for res in results for x in res["rows"]])]
+    if not args.hashes_only:
+        outputs += [
+            (
+                base + "_samecam.csv",
+                SAMECAM_COLUMNS,
+                fixture + [x for r in results for x in r["samecam"]],
+            ),
+            (base + "_spans.csv", SPAN_COLUMNS, [x for res in results for x in res["spans"]]),
+        ]
     for path, columns, rows in outputs:
         with open(path, "w", newline="") as f:
             w = csv.writer(f, lineterminator="\n")
@@ -548,11 +675,15 @@ def main() -> None:
     os.replace(prov_path + ".part", prov_path)
     segments = sum(res["kept"] for res in results)
     total = {k: sum(res["secs"][k] for res in results) for k in results[0]["secs"]}
+    parts = [f"hashes {total['hashes'] / max(segments, 1):.1f} s per segment"]
+    if "v3" in total:  # included in hashes
+        parts.append(f"of which v3 {total['v3'] / max(segments, 1):.2f} s")
+    if not args.hashes_only:
+        parts.append(f"same-camera {total['samecam']:.1f} s, spans {total['spans']:.1f} s")
     print(
         f"{len(clips)} clips, {segments} segments, {wall:.1f} s wall with {args.workers} workers;"
-        f" in one worker: hashes {total['hashes'] / max(segments, 1):.1f} s per segment,"
-        f" same-camera {total['samecam']:.1f} s, spans {total['spans']:.1f} s"
-        f" -> {', '.join(p for p, _, _ in outputs)}, {prov_path}",
+        f" in one worker: {', '.join(parts)} -> {', '.join(p for p, _, _ in outputs)},"
+        f" {prov_path}",
         file=sys.stderr,
     )
 

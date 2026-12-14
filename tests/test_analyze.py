@@ -214,7 +214,7 @@ def write_toy(path, hashes: dict) -> None:
             hx = "0x" + format(x, f"0{BITS[method] // 4}x")
             conds = [("orig", 0), ("crf23", 1)] + [("bright", 40)] * (source == "original")
             rows += [
-                (source, CLIPS[clip], clip, 0, f"{10 + len(rows)}.000", cond, method,
+                (source, CLIPS[clip], clip, 0, f"{10 + list(CLIPS).index(clip)}.000", cond, method,
                  BITS[method], x.bit_count(), dist, 300, hx)
                 for cond, dist in conds
             ]  # fmt: skip
@@ -398,3 +398,303 @@ def test_report_without_provenance_says_the_run_recorded_none(tmp_path, monkeypa
 def test_roc_axis_always_shows_the_reference_line():
     for n in (6, 1000, 112203):
         assert a.zero_far(n) / 10**0.25 < a.MAX_FAR / 10  # the left limit
+
+
+# --- K2A v3: registration, held-out test, system choice ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("scores", "chosen"),
+    [
+        ({"k2a_v3_b": (5, 0.9, 0.8), "k2a_v3_a": (7, 0.9, 0.8)}, "k2a_v3_a"),  # full tie: name
+        ({"k2a_v3_a": (5, 0.9, 0.7), "k2a_v3_b": (5, 0.9, 0.8)}, "k2a_v3_b"),  # then TPR at t
+        ({"k2a_v3_a": (5, 0.5, 0.99), "k2a_v3_b": (5, 0.6, 0.1)}, "k2a_v3_b"),  # dark TPR first
+        ({"k2a_v3_a": (None, 1.0, math.nan), "k2a_v3_b": (3, 0.1, 0.2)}, "k2a_v3_b"),  # needs t
+        ({"k2a_v3_a": (0, 0.5, 0.5)}, "k2a_v3_a"),  # t = 0 is a threshold
+        ({"k2a_v3_a": (4, math.nan, 0.9), "k2a_v3_b": (4, 0.0, 0.1)}, "k2a_v3_b"),  # NaN last
+        # dct and the baselines are registered on their own, never as the v3 code
+        (
+            {"k2a_v3_dct": (9, 1.0, 1.0), "phash": (15, 1.0, 1.0), "k2a_v3_a": (2, 0.1, 0.1)},
+            "k2a_v3_a",
+        ),  # fmt: skip
+        (
+            {"k2a_v3_a": (None, 0.9, math.nan), "k2a_v3_dct": (8, 0.9, 0.9), "phash": (15, 1, 1)},
+            None,
+        ),  # fmt: skip
+        ({}, None),
+    ],
+)
+def test_registered_v3(scores, chosen):
+    assert a.registered_v3(scores) == chosen
+
+
+def test_heldout_pass_tie_at_t_is_a_match():
+    neg, same = arr(9, 30), np.zeros(2, bool)
+    assert not a.heldout_pass(neg, same, 9)
+    assert a.heldout_pass(neg, same, 8)
+
+
+def test_heldout_pass_one_unrelated_pair_fails_it_whatever_the_rate():
+    neg = np.concatenate([arr(3), np.full(9999, 50, np.int64)])  # FAR 0.01% at t = 3
+    same = np.zeros(neg.size, bool)
+    assert not a.heldout_pass(neg, same, 3)
+    same[0] = True  # the same pair from one clip: within the cap
+    assert a.heldout_pass(neg, same, 3)
+
+
+def test_heldout_pass_false_accept_cap_counts_same_clip_pairs():
+    same = np.ones(1000, bool)
+    assert a.heldout_pass(np.concatenate([arr(2), np.full(999, 50, np.int64)]), same, 2)  # 0.1%
+    assert not a.heldout_pass(np.concatenate([arr(2, 2), np.full(998, 50, np.int64)]), same, 2)
+    assert not a.heldout_pass(arr(), np.zeros(0, bool), 5)  # no negatives: nothing measured
+
+
+REG = {
+    "v3": {"method": "k2a_v3_norm.mean.mo2.plus", "t": 9},
+    "dct": {"method": "k2a_v3_dct", "t": 11},
+    "phash": {"method": "phash", "t": 15},
+}
+
+
+@pytest.mark.parametrize(
+    ("passed", "choice"),
+    [
+        ({"v3": True, "dct": True, "phash": True}, "K2A v3 norm.mean.mo2.plus"),
+        ({"v3": False, "dct": True, "phash": True}, "DCT-256"),
+        ({"dct": True, "phash": False}, "DCT-256"),  # no v3 code registered
+        (
+            {"v3": False, "dct": False, "phash": True},
+            "pHash-512 (needs a contract change: ask the user)",
+        ),  # fmt: skip
+        ({"v3": False, "dct": False, "phash": False}, "none passes: ask the user"),
+        ({}, "none passes: ask the user"),
+    ],
+)
+def test_system_choice(passed, choice):
+    assert a.system_choice(REG, passed) == choice
+
+
+def test_heldout_dark_subset_is_the_manifest_dark_clips_plus_every_low_light_segment():
+    manifest = [{"filename": "x.mp4", "reason": "dark"}, {"filename": "y.mp4", "reason": "random"}]
+    dark = a.dark_from_manifest(manifest)
+    assert dark == {"x.mp4"}
+    rows = [
+        {"source": s, "category": "A", "clip": c, "segment": "0", "clip_luma": luma,
+         "condition": cond, "distance": "1" if cond == "crf23" else "0", "set_bits": "1",
+         "hash": "0x" + format(h, "064x")}
+        for s in ("original", "lowlight15")
+        for c, luma, h in (("x.mp4", "90.0", 1), ("y.mp4", "5.0", 3))  # luma is not used
+        for cond in ("orig", "crf23")
+    ]  # fmt: skip
+    m = a.method_data(rows, dark)
+    assert m["pos_dark"].tolist() == [True, False, True, True]  # original x, y; lowlight15 x, y
+    assert m["neg_dark"].tolist() == [True, False]  # the x-y pair in lowlight15, in original
+
+
+# --- the v3 reports on toy data ---------------------------------------------------------------
+
+V3_ALL = [f"k2a_v3_{v}" for v in a.hash_v3.VARIANTS]
+BITS |= dict.fromkeys(V3_ALL, 256)
+# 256-bit hashes, unrelated distances a1-a2 100, a1-b1 50, a1-b2 200, a2-b1 150, a2-b2 200,
+# b1-b2 150: the rule gives t = 49
+V256 = {"a1": 0, "a2": (1 << 100) - 1, "b1": ((1 << 50) - 1) << 200, "b2": ((1 << 200) - 1) << 50}
+# a1-a2 and b1-b2 at 1 bit: pooled t = 0 (a threshold), but every fold's t is 0 too, so the
+# positives (1 bit) never match: LOCO dark TPR 0%
+LOW = {"a1": 0, "a2": 1, "b1": 6, "b2": 7}
+WINNER = "k2a_v3_norm.mean.nb.x"
+
+
+def complete_prov(path, manifest, **over) -> None:
+    """The record of a complete run of the manifest: every clip given, no --limit."""
+    write_prov(
+        path,
+        **{"command": ["experiments/harness.py", "--methods", "v3", "--hashes-only"],
+           "input_files": {"the manifest": sha_of(manifest)},
+           "clips": {f"videos/{CLIPS[c]}/{c}": "0" * 64 for c in CLIPS}} | over,
+    )  # fmt: skip
+
+
+def v3_toy(tmp_path, monkeypatch, grid: dict | None = None, drop=()) -> str:
+    """A complete v3 dev run of the toy clips: every k2a_v3 code collides (COLLIDE, no rule t)
+    unless grid gives its hashes; dct and pHash get t = 49."""
+    toy = tmp_path / "toy_results.csv"  # the dev clip list
+    toy.write_text("category,filename\n" + "".join(f"{c},{k}\n" for k, c in CLIPS.items()))
+    monkeypatch.setattr(a, "RESULTS", str(toy))
+    path = str(tmp_path / "results_v3.csv")
+    hashes = {("original", "phash"): PHASH} | {("original", m): COLLIDE for m in V3_ALL}
+    hashes |= {("original", a.DCT): V256} | (grid or {})
+    write_toy(path, {k: v for k, v in hashes.items() if k[1] not in drop})
+    complete_prov(path, toy)
+    return path
+
+
+def test_v3_dev_registers_the_qualifying_code_dct_and_phash(tmp_path, monkeypatch):
+    low = "k2a_v3_raw.mean.nb.x"
+    path = v3_toy(tmp_path, monkeypatch, {("original", WINNER): V256, ("original", low): LOW})
+    text = a.study_v3_dev(path, str(tmp_path))
+    with open(tmp_path / "roc_v3_dev_registration.json") as f:
+        reg = json.load(f)
+    assert list(reg)[:3] == ["v3", "dct", "phash"]  # the registered decision order
+    assert reg["v3"] == {"method": WINNER, "t": 49}
+    assert reg["dct"] == {"method": "k2a_v3_dct", "t": 49}
+    assert reg["phash"] == {"method": "phash", "t": 49}
+    assert reg["dev_csv_sha256"] == sha_of(path)
+    assert reg["subset_run"] is False and reg["subset_reasons"] == []
+    assert reg["dev_rule_t"]["k2a_v3_raw.128.nb.x"] is None and reg["dev_rule_t"][low] == 0
+    assert f"1. K2A v3 norm.mean.nb.x (`{WINNER}`): t = 49" in text
+    assert "SUBSET / INCOMPLETE" not in text
+    assert "| norm | norm | 24 | 1 | 100.00% | 100.00% |" in text  # COLLIDE: every fold has a t
+    assert "| norm | raw | 24 | 1 | 100.00% | 100.00% |" in text  # LOW: 0% dark
+    # grid table: codes with a rule t first, even below a higher LOCO dark TPR without one
+    table = [x.split(" | ")[0][2:] for x in text.split("## Factor")[0].splitlines()]
+    grid = [x for x in table if x.startswith("k2a_v3_") and x != a.DCT]
+    assert grid[:3] == [WINNER, low, "k2a_v3_norm.128.mo1.full"] and len(grid) == 48
+    collisions = text.split("## Collisions per source")[1]
+    assert f"| {low} | original | 6 | 1 | n/a | 0 |" in collisions  # among the top 5
+    assert "| k2a_v3_norm.128.mo1.x | original" in collisions  # the 5th grid code
+    assert "| k2a_v3_norm.128.mo2.full | original" not in collisions  # the 6th
+    assert "Not run" not in text  # no companion files needed
+
+
+def test_v3_dev_without_a_qualifying_code_registers_none(tmp_path, monkeypatch):
+    text = a.study_v3_dev(v3_toy(tmp_path, monkeypatch), str(tmp_path))
+    with open(tmp_path / "roc_v3_dev_registration.json") as f:
+        reg = json.load(f)
+    assert reg["v3"] is None and reg["dct"] == {"method": "k2a_v3_dct", "t": 49}
+    assert "1. K2A v3 (48 grid codes): **none registered**" in text
+
+
+@pytest.mark.parametrize("drop", ["k2a_v3_norm.mean.mo4.plus", "k2a_v3_dct", "phash"])
+def test_v3_dev_refuses_to_register_without_every_candidate(tmp_path, monkeypatch, drop):
+    path = v3_toy(tmp_path, monkeypatch, drop=[drop])
+    with pytest.raises(SystemExit, match="lacks 1 registration candidates"):
+        a.study_v3_dev(path, str(tmp_path))
+    assert not (tmp_path / "roc_v3_dev_registration.json").exists()
+
+
+def test_v3_dev_marks_a_subset_run_and_says_why(tmp_path, monkeypatch):
+    path = v3_toy(tmp_path, monkeypatch)
+    write_prov(path)  # --limit 4, and a clip list other than the dev list
+    text = a.study_v3_dev(path, str(tmp_path))
+    with open(tmp_path / "roc_v3_dev_registration.json") as f:
+        reg = json.load(f)
+    assert reg["subset_run"] is True
+    assert "the run used --limit" in reg["subset_reasons"]
+    assert "**SUBSET / INCOMPLETE DEV RUN" in text and "the run used --limit" in text
+
+
+def test_v3_dev_refuses_clips_outside_the_dev_set(tmp_path, monkeypatch):
+    path = v3_toy(tmp_path, monkeypatch)
+    (tmp_path / "toy_results.csv").write_text("category,filename\nA,a1\n")
+    with pytest.raises(SystemExit, match="not dev clips"):
+        a.study_v3_dev(path, str(tmp_path))
+
+
+def test_every_method_must_cover_the_same_rows(tmp_path, monkeypatch):
+    short = {k: v for k, v in COLLIDE.items() if k != "b2"}  # one code without clip b2
+    path = v3_toy(tmp_path, monkeypatch, {("original", "k2a_v3_raw.128.mo2.x"): short})
+    with pytest.raises(SystemExit, match="k2a_v3_raw.128.mo2.x does not cover the same"):
+        a.study_v3_dev(path, str(tmp_path))
+    with pytest.raises(SystemExit, match="does not cover the same"):
+        a.load_by_method(path)
+
+
+def heldout_toy(
+    tmp_path, monkeypatch, v3_t: int = 49, subset=False, extra=False, **prov
+) -> tuple[str, str, str]:
+    """A complete held-out run of the toy clips (a1 dark), its manifest (extra: plus a clip c9
+    without rows) and a registration the run's record names; prov overrides the record."""
+    path = v3_toy(tmp_path, monkeypatch, {("original", WINNER): V256})
+    manifest = tmp_path / "heldout_manifest.csv"
+    clips = [(c, k, "dark" if k == "a1" else "random") for k, c in CLIPS.items()]
+    clips += [("C", "c9", "random")] * extra
+    manifest.write_text("category,filename,reason\n" + "".join(",".join(r) + "\n" for r in clips))
+    reg = {"v3": {"method": WINNER, "t": v3_t},
+           "dct": {"method": "k2a_v3_dct", "t": 49}, "phash": {"method": "phash", "t": 60},
+           "dev_csv": "results_v3.csv", "dev_csv_sha256": "d" * 64, "subset_run": subset,
+           "dev_rule_t": {"phash": 60, "k2a_v3_dct": 49}}  # fmt: skip
+    with open(tmp_path / "reg.json", "w") as f:
+        json.dump(reg, f)
+    record = {"path": "experiments/roc_v3_dev_registration.json",
+              "sha256": sha_of(tmp_path / "reg.json"), "commit": "c" * 40}  # fmt: skip
+    complete_prov(path, manifest, **{"registration": record} | prov)
+    return path, str(tmp_path / "reg.json"), str(manifest)
+
+
+def test_v3_heldout_takes_the_first_registered_candidate_that_passes(tmp_path, monkeypatch):
+    path, reg, manifest = heldout_toy(tmp_path, monkeypatch)
+    text = a.study_v3_heldout(path, str(tmp_path), reg, manifest)
+    assert (tmp_path / "roc_v3_heldout.md").read_text() == text
+    assert f"| v3 | `{WINNER}` | 49 | 100.00% | 100.00% | 0 | 0.00% (0/6) | **yes** |" in text
+    assert "| phash | `phash` | 60 | 100.00% | 100.00% | 1 | 16.67% (1/6) | no |" in text
+    assert "**Decision: K2A v3 norm.mean.nb.x**" in text and "INCOMPLETE" not in text
+    assert "reason = dark; 1 with rows" in text
+    assert "4 of 4 manifest clips have rows" in text
+    assert "names `experiments/roc_v3_dev_registration.json` from commit `cccc" in text
+    assert "not used for the decision" in text
+    assert "| phash | 50 | n/a | 0.00% / 100.00% |" in text  # exploratory, from t = 4
+    assert "| 60 | 16.67% / 100.00% |" in text  # at its dev rule t
+
+
+def test_v3_heldout_a_tie_at_t_fails_the_v3_code_and_dct_is_next(tmp_path, monkeypatch):
+    path, reg, manifest = heldout_toy(tmp_path, monkeypatch, 50)  # a1-b1 is at 50 bits
+    text = a.study_v3_heldout(path, str(tmp_path), reg, manifest)
+    assert f"| v3 | `{WINNER}` | 50 | 100.00% | 100.00% | 1 | 16.67% (1/6) | no |" in text
+    assert "**Decision: DCT-256**" in text
+
+
+def test_v3_heldout_lists_a_clip_the_run_had_without_a_full_segment(tmp_path, monkeypatch):
+    clips = {f"videos/{CLIPS[c]}/{c}": "0" * 64 for c in CLIPS} | {"videos/C/c9": "0" * 64}
+    path, reg, manifest = heldout_toy(tmp_path, monkeypatch, extra=True, clips=clips)
+    text = a.study_v3_heldout(path, str(tmp_path), reg, manifest)
+    assert "4 of 5 manifest clips have rows; in the run's record but without a full 10 s " in text
+    assert "segment: c9; not in the run: none." in text
+    assert "**Decision: K2A v3 norm.mean.nb.x**" in text
+
+
+@pytest.mark.parametrize(
+    ("kw", "why"),
+    [
+        ({"subset": True}, "the registration comes from a subset or incomplete dev run"),
+        ({"command": ["experiments/harness.py", "--limit", "4"]}, "the run used --limit"),
+        ({"command": ["experiments/harness.py", "--lim=4"]}, "the run used --limit"),
+        ({"extra": True}, "1 of 5 manifest clips are not in the run"),
+        ({"registration": {"path": "r", "sha256": "f" * 64, "commit": "c"}},
+         "does not name this registration file"),
+        ({"registration": None}, "does not name this registration file"),
+        ({"input_files": {"experiments/results.csv": "r" * 64}},
+         "does not list `heldout_manifest.csv`"),
+        ({"outputs": {"results_v3.csv": "f" * 64}}, "provenance record does not match this CSV"),
+    ],
+)  # fmt: skip
+def test_v3_heldout_makes_no_decision_from_a_subset_or_unverified_run(
+    tmp_path, monkeypatch, kw, why
+):
+    path, reg, manifest = heldout_toy(tmp_path, monkeypatch, **kw)
+    text = a.study_v3_heldout(path, str(tmp_path), reg, manifest)
+    assert "**SUBSET / INCOMPLETE RUN: no decision.** Why: " in text and why in text
+    assert "**Decision:" not in text
+
+
+def test_v3_heldout_without_provenance_makes_no_decision(tmp_path, monkeypatch):
+    path, reg, manifest = heldout_toy(tmp_path, monkeypatch)
+    os.remove(os.path.splitext(path)[0] + "_provenance.json")
+    text = a.study_v3_heldout(path, str(tmp_path), reg, manifest)
+    assert "no decision.** Why: the run has no provenance record." in text
+
+
+def test_v3_heldout_refuses_clips_outside_the_manifest_and_missing_methods(tmp_path, monkeypatch):
+    path, reg, manifest = heldout_toy(tmp_path, monkeypatch)
+    with open(manifest) as f:
+        lines = f.readlines()
+    with open(tmp_path / "short.csv", "w") as f:
+        f.writelines(lines[:-1])
+    with pytest.raises(SystemExit, match="not in"):
+        a.study_v3_heldout(path, str(tmp_path), reg, str(tmp_path / "short.csv"))
+    with open(reg) as f:
+        r = json.load(f)
+    r["v3"]["method"] = "k2a_v3_nope"
+    with open(reg, "w") as f:
+        json.dump(r, f)
+    with pytest.raises(SystemExit, match="without rows"):
+        a.study_v3_heldout(path, str(tmp_path), reg, manifest)

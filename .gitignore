@@ -56,3 +56,7 @@ docs/paper/*.synctex.gz
 # Cached experiment encodes
 experiments/.cache/
 .venv/
+
+# K2A v3 study CSVs (39 MB dev, ~130 MB held-out): too big for git; their sha256 is in the
+# committed *_provenance.json and reports, and the harness reproduces them byte for byte.
+experiments/results_v3*.csv
