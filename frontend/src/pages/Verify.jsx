@@ -31,6 +31,99 @@ const TRUST = {
 
 const toMs = (v) => (v ? String(new Date(v).getTime()) : null)
 
+// Span types on the timeline: bar colour, short label, and what a span of that type says.
+const SPAN = {
+  matched: ['bg-green-700 text-white', 'looks like'],
+  partial: ['bg-green-300 text-green-950', 'looks like part of'],
+  altered: ['bg-orange-500 text-black', 'differs from'],
+  foreign: ['bg-red-700 text-white', 'looks like nothing recorded'],
+  unresolved: ['bg-slate-300 text-slate-900', 'not verified'],
+}
+const EVENT = {
+  missing: 'skips recorded footage',
+  gap: 'spans a recording gap (nothing recorded)',
+  unindexed: 'skips time with no indexed rows',
+}
+
+// An exact result is the segment's own bytes; every other result is perceptual ("looks like").
+const says = (type, exact) => (exact && type === 'matched' ? 'is byte-for-byte' : SPAN[type]?.[1] ?? type)
+
+// "#3", or "#3 on 0x1234…" when the result names more than one camera.
+const ref = (x, multi) => `#${x.seq}${multi && x.camera ? ` on ${short(x.camera)}` : ''}`
+
+const cameras = (m) => new Set([...m.spans, ...(m.recording ?? [])].map((x) => x.camera).filter(Boolean)).size
+
+function spanText(s, exact, multi) {
+  const where = `${s.upload_from_s} to ${s.upload_to_s} s`
+  if (s.seq == null) return `${where}: ${says(s.type, exact)}`
+  const part = s.record_from_s != null ? ` (${s.record_from_s} to ${s.record_to_s} s of it)` : ''
+  return `${where}: ${says(s.type, exact)} segment ${ref(s, multi)}${part}`
+}
+
+function eventText(e, multi) {
+  const rec = e.record_from_s != null ? `, ${e.record_from_s} to ${e.record_to_s} s` : ''
+  const seg = e.seq != null ? ` (segment ${ref(e, multi)}${rec})` : ''
+  return `at ${e.upload_from_s} s the file ${EVENT[e.type] ?? e.type}${seg}`
+}
+
+// One bar per span along the file, plus a marker at each recording event. The bars are a list
+// with full text for screen readers; colour is never the only cue (labels, legend).
+function Timeline({ spans, recording, exact, multi }) {
+  const end = spans.at(-1).upload_to_s || 1
+  const pct = (t) => `${(100 * t) / end}%`
+  const types = [...new Set(spans.map((s) => s.type))]
+  return (
+    <figure className="space-y-1">
+      <figcaption className="font-semibold">Timeline of the file</figcaption>
+      <div className="relative">
+        <ol className="flex h-9 w-full overflow-hidden rounded border border-slate-300">
+          {spans.map((s, i) => (
+            <li
+              key={i}
+              className={`${SPAN[s.type]?.[0] ?? 'bg-white'} flex items-center justify-center overflow-hidden border-r border-white last:border-r-0 text-xs`}
+              style={{ width: pct(s.upload_to_s - s.upload_from_s) }}
+              title={spanText(s, exact, multi)}
+            >
+              <span aria-hidden="true" className="truncate px-1">
+                {s.type}
+                {s.seq != null && ` ${ref(s, multi)}`}
+              </span>
+              <span className="sr-only">{spanText(s, exact, multi)}</span>
+            </li>
+          ))}
+        </ol>
+        {recording.map((e, i) => (
+          <span
+            key={i}
+            aria-hidden="true"
+            title={eventText(e, multi)}
+            className="absolute -top-1 h-11 w-1 -ml-0.5 bg-black"
+            style={{ left: pct(e.upload_from_s) }}
+          />
+        ))}
+      </div>
+      <div className="flex justify-between text-xs text-slate-500" aria-hidden="true">
+        <span>0 s</span>
+        <span>{end} s</span>
+      </div>
+      <ul className="flex flex-wrap gap-x-4 text-xs" aria-label="Legend">
+        {types.map((t) => (
+          <li key={t} className="flex items-center gap-1">
+            <span className={`inline-block h-3 w-3 rounded-sm ${SPAN[t]?.[0] ?? ''}`} aria-hidden="true" />
+            {t}: {says(t, exact)}
+          </li>
+        ))}
+        {recording.length > 0 && (
+          <li className="flex items-center gap-1">
+            <span className="inline-block h-3 w-1 bg-black" aria-hidden="true" />
+            marker: a recording event there (listed below)
+          </li>
+        )}
+      </ul>
+    </figure>
+  )
+}
+
 export default function Verify() {
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
@@ -152,6 +245,9 @@ function Result({ r }) {
         )}
       </dl>
       {m?.spans?.length > 0 && (
+        <Timeline spans={m.spans} recording={m.recording ?? []} exact={r.basis === 'sha256'} multi={cameras(m) > 1} />
+      )}
+      {m?.spans?.length > 0 && (
         <div>
           <h3 className="font-semibold">Spans</h3>
           <table className="text-left">
@@ -173,7 +269,7 @@ function Result({ r }) {
                   <td className="pr-4">
                     {s.upload_from_s} to {s.upload_to_s}
                   </td>
-                  <td className="pr-4">{s.seq != null ? `#${s.seq}` : '-'}</td>
+                  <td className="pr-4">{s.seq != null ? ref(s, cameras(m) > 1) : '-'}</td>
                   <td className="pr-4">{s.record_from_s != null ? `${s.record_from_s} to ${s.record_to_s}` : '-'}</td>
                   <td className="pr-4">
                     {s.offset_range_s ? `${s.offset_range_s[0]} to ${s.offset_range_s[1]}` : '-'}
@@ -188,13 +284,10 @@ function Result({ r }) {
       )}
       {m?.recording?.length > 0 && (
         <div>
-          <h3 className="font-semibold">Recorded footage the file skips</h3>
+          <h3 className="font-semibold">Recording events</h3>
           <ul>
             {m.recording.map((e, i) => (
-              <li key={i}>
-                at {e.upload_from_s} s: {e.type}
-                {e.seq != null && ` (segment #${e.seq}${e.record_from_s != null ? `, ${e.record_from_s} to ${e.record_to_s} s` : ''})`}
-              </li>
+              <li key={i}>{eventText(e, cameras(m) > 1)}</li>
             ))}
           </ul>
         </div>

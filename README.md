@@ -135,7 +135,7 @@ scripts/smoke.sh                        # whole stack on a recorded clip, about 
 ```
 
 `smoke.sh` needs an idle dev stack: it refuses to start if one is already running (`./dev.sh down` first), and it tears down only a stack it started itself. Interrupting it while the stack is still starting can leave services running; `./dev.sh down` stops them.
-It passes only if a batch is sealed, a person alert reaches `/api/live`, a recorded segment verifies as `exact` + `sealed` and its CRF-28 re-encode as `content_match` + `sealed` (both with `pq_signature` `valid`), and 10 s of an unrelated clip as `no_match`.
+It passes only if a batch is sealed, a person alert reaches `/api/live`, a recorded segment verifies as `exact` + `sealed` and its CRF-28 re-encode as `content_match` + `sealed` (both with `pq_signature` `valid`), and 10 s of an unrelated clip as `no_match`. It then cuts five exports of the live recording with `experiments/make_exports.py` (exact, CRF 28, trimmed at both ends, a cut segment, a splice) and fails if any verdict is outside its expected set.
 
 ## What K2A does and does not detect
 
@@ -189,7 +189,7 @@ The V1 deployment record and its compiled artifact are tracked in `ignition/depl
 | `tests/` | pytest suite |
 | `scripts/` | `register_camera.py`, `smoke.sh`, gas scripts, `export_abi.py` |
 | `models/yolov8n-320.onnx` | Person detector |
-| `experiments/` | Paper 1 harness (`results.csv` is ground truth) and the v2 pre-check |
+| `experiments/` | Paper 1 harness (`results.csv` is ground truth), the v2 pre-check, and `make_exports.py`: edited copies of recorded footage (trims, cuts, splice, replace, re-encodes, photometric) with a ground-truth `expected/<name>.json` each, computed from the applied edits, never from the verifier |
 | `dev.sh` | Local stack up/down |
 
 ## Paper

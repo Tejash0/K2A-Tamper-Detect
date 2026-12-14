@@ -200,6 +200,20 @@ def test_round2_3_rows_with_short_durations_do_not_overlap():
     assert s1.record_to_s <= 9.97 and s1.upload_to_s <= 10.0 + FLAT
 
 
+def test_sub_millisecond_tail_is_not_a_zero_length_span():
+    """Stage 2 cut_segment export: the last run ended 0.4 ms before the track did, and that
+    tail was reported as unresolved 50.0-50.0 s. Spans are reported in ms; the partition stays
+    exact without it."""
+    rng = random.Random(40)
+    w1, w2 = words(rng), words(rng)
+    pts, bits = track((w1, 0, 10), (w2, 0, 10), fps=30)
+    pts[-1] += 0.0003  # the last frame a little late: the track ends 0.3 ms after the last bucket
+    d = run(pts, bits, [cand(A, 1, w1, T0), cand(A, 2, w2, T0 + 10_000)])
+    assert d.verdict == "content_match"
+    assert [(s.type, s.seq) for s in d.spans] == [("matched", 1), ("matched", 2)]
+    assert d.spans[-1].upload_to_s == 20.0
+
+
 def test_a5_sparse_frames_keep_an_ordered_partition():
     rng = random.Random(8)
     w = words(rng, 16)

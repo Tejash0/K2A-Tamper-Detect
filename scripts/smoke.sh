@@ -6,7 +6,10 @@
 # Passes (exit 0) only if, within 3 minutes: a batch is sealed and indexed; a person alert
 # reaches the Live WebSocket through the UI's proxy; a recorded segment verifies as an exact,
 # sealed match with a valid camera signature; its CRF-28 re-encode verifies as a sealed content
-# match; and 10 s of an unrelated clip matches nothing. The stack is always torn down.
+# match; 10 s of an unrelated clip matches nothing; and five exports of the sealed segments 1-6
+# with known edits (experiments/make_exports.py: exact, CRF 28, both ends trimmed, a segment cut
+# out, foreign footage spliced in) each get a verdict their expected/<name>.json allows. The
+# stack is always torn down.
 
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -21,8 +24,10 @@ mkdir -p "$OUT"
 fail() { echo "FAIL: $1"; exit 1; }
 listener=""
 started=0
+exports="" # this run's export directory
 cleanup() {
   [[ -n $listener ]] && kill "$listener" 2>/dev/null
+  [[ -n $exports ]] && rm -rf -- "$exports"
   [[ $started == 1 ]] && ./dev.sh down >/dev/null 2>&1 # never a stack someone else started
 }
 trap cleanup EXIT
@@ -69,4 +74,19 @@ check "$OUT/reencoded.mp4" ".verdict == \"content_match\" and $sealed" ||
   fail "re-encode did not verify as a sealed content match"
 ffmpeg -loglevel error -y -t 10 -i "$other" -map 0:v:0 -c:v libx264 "$OUT/unrelated.mp4" || fail "ffmpeg"
 check "$OUT/unrelated.mp4" '.verdict == "no_match"' || fail "an unrelated clip matched"
+
+# Segments 1-6 are batch 1 (SEAL_ROWS=6), sealed and indexed by now.
+names="exact crf28 trim_both cut_segment splice"
+exports=$(mktemp -d "$OUT/exports.XXXXXX") || fail "mktemp"
+uv run python experiments/make_exports.py --logbook .dev/edge-data --first-seq 1 --segments 6 \
+  --only "${names// /,}" --out "$exports" || fail "make_exports.py failed"
+for name in $names; do
+  out=$(curl -sS --fail-with-body -m 120 -F "file=@$exports/$name.mp4" http://localhost:5173/api/verify) ||
+    fail "export $name: /api/verify failed: $out"
+  want=$(jq -c .verdicts "$exports/expected/$name.json") || fail "export $name: no expected file"
+  echo "  export $name: $(jq -c '{verdict, spans: [.match.spans[]? | "\(.type) \(.seq // "-")"],
+    recording: [.match.recording[]? | "\(.type) \(.seq // "-")"]}' <<<"$out") expected $want"
+  jq -e --argjson want "$want" '.verdict as $v | ($v | type) == "string" and ($want | any(.[]; . == $v))' \
+    <<<"$out" >/dev/null || fail "export $name: verdict outside $want"
+done
 echo "PASS"

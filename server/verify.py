@@ -867,7 +867,8 @@ def match(
     parts += _between(tr, cams, prev, None, pos, tr.end, holes, ok, work)
     if tr.full_end > tr.end:  # the dropped part of the track; a caller's cut has no known length
         parts.append((tr.end, tr.full_end, Span("unresolved", tr.s(tr.end), tr.s(tr.full_end))))
-    spans = [span for _, _, span in parts]
+    # Parts are cut in µs but reported in ms: one under half a ms would show as zero length.
+    spans = [span for _, _, span in parts if span.upload_to_s > span.upload_from_s]
     main = max(shown, key=lambda r: (r.n, -r.dist, -r.u0))
     best = max(main.buckets, key=lambda x: sum(y.row == x.row for y in main.buckets)).row
     found = (best, sum(x.dist for x in main.buckets if x.row == best))
