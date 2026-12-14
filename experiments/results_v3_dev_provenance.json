@@ -1,0 +1,150 @@
+{
+  "av_library_versions": {
+    "libavcodec": [
+      63,
+      24,
+      100
+    ],
+    "libavdevice": [
+      63,
+      5,
+      100
+    ],
+    "libavfilter": [
+      12,
+      8,
+      100
+    ],
+    "libavformat": [
+      63,
+      16,
+      100
+    ],
+    "libavutil": [
+      61,
+      19,
+      100
+    ],
+    "libswresample": [
+      7,
+      6,
+      100
+    ],
+    "libswscale": [
+      10,
+      5,
+      100
+    ]
+  },
+  "clips": {
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_015_x264.mp4": "69e5edb4b88a6f6db47b34b4d42df99b91a9bb35824a57e068c0426c06643b99",
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_050_x264.mp4": "0d6420c4455fd56e205747159e8c2cf97dd50cbc04b35a870090ecad18adbc77",
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_100_x264.mp4": "b4191e009215168d16309986cb8b3f6d78b9cfb2f9a6016d8ea566584ded4391",
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_129_x264.mp4": "d0700dd8b538ca372154a9b1d7701930c6301aa9f223be77da998188c06c5b81",
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_150_x264.mp4": "9241161d31599a70264edc2dff747030a3a25d4b7a296a7809e1cad28d026aa4",
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_246_x264.mp4": "ca9d3d20524a8e2aeb0867dac62c0eac3fc335cd0ccfd65cc5e53d3bcbf6f461",
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_247_x264.mp4": "7650ebf4bb6a7b3a67270c60b1e42f1e1cb303fb2ed86e4620769d4f91ef65b0",
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_248_x264.mp4": "47f45836335ddb219dc857e7bb50bb0e4b90e1490d201ae35ca1db8ec88f7252",
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_251_x264.mp4": "362c2d6ef0046e34213a563c7ac7d6d0ba58036e5dd9f69cf53bce94a4d6b8ad",
+    "test_videos/Normal_Videos_for_Event_Recognition/Normal_Videos_289_x264.mp4": "ad129739026eb47202dbb2c0a6c65764bce753cff9cef960cdeda02d462a86fe",
+    "test_videos/RoadAccidents/RoadAccidents001_x264.mp4": "5d53fefd8e1dd5985081486a4925f566a28bd32725ba4eee40a9b33d2d2f2d29",
+    "test_videos/RoadAccidents/RoadAccidents002_x264.mp4": "2125325ef10ed236f1e6ed39796ebc0e990022133d938a5132e89921d680c5e9",
+    "test_videos/RoadAccidents/RoadAccidents003_x264.mp4": "8489c11485e88449b8454576b92991f79e669e554e9e1c610b3e2ee69c9aea45",
+    "test_videos/RoadAccidents/RoadAccidents004_x264.mp4": "982b564861dfaa99b73b96729c0faf5f53d929b311f323738114d82f75bd912e",
+    "test_videos/RoadAccidents/RoadAccidents005_x264.mp4": "656a7c07b64e80928bcfd5a4d3779d19c41f8d2a2def5e73d7670dcf9a8b90a2",
+    "test_videos/RoadAccidents/RoadAccidents006_x264.mp4": "daacbef55b21582e081c09ed7d0ab504afe6a2ecec86c6d40ce6c06a47946dc1",
+    "test_videos/RoadAccidents/RoadAccidents007_x264.mp4": "a28c2b10d0a2bd6123a8f1118d191afca64be6ef0609542563495507ad831ad4",
+    "test_videos/RoadAccidents/RoadAccidents008_x264.mp4": "e327cdae184a061503be1194fa5779748d2637a7b13a23a667ad7f3a3d7eb2b4",
+    "test_videos/RoadAccidents/RoadAccidents009_x264.mp4": "d3625295a21e3433802216c10efd46bc33bc129d8d0b48046730711a7c508409",
+    "test_videos/RoadAccidents/RoadAccidents010_x264.mp4": "df10594c3e4d261512f30a8b92ed3537a77a636d7d6c04eb8341acf75197a4f8",
+    "test_videos/Robbery/Robbery001_x264.mp4": "79863df9313468698dfed1280834ac95d68d1b8463aad9fb6eb4655e80c436e0",
+    "test_videos/Robbery/Robbery002_x264.mp4": "9bdcfd7361726a9e5d3ebc5c5a433a0ede8d97f8dc8abc6d2318292f00bcaf79",
+    "test_videos/Robbery/Robbery003_x264.mp4": "f57dfa11c1f557f6d0a0a13b78b5a1526c164bf3ed8bebb5ce44a3b9c95e4f1a",
+    "test_videos/Robbery/Robbery004_x264.mp4": "17529957ddaf65a3dc3306525ccf025406f9567a02c072383a5d2a43971842ae",
+    "test_videos/Robbery/Robbery005_x264.mp4": "dfea68e67bf1a15d4dcba919e8dfa462189c6dacb047b7445bfeaebbaea22c03",
+    "test_videos/Robbery/Robbery006_x264.mp4": "e15f8d01acb9672fad9c0040c29b7dab5ccceaa8be378d4860dff24aa3eb32ad",
+    "test_videos/Robbery/Robbery007_x264.mp4": "bae20730b5a0d0a2cc2cf5174b4799faf0f6d7c2a94994165df96d33a6ab6baf",
+    "test_videos/Robbery/Robbery008_x264.mp4": "e2702d9cf1231b64105ae8df12aa84e226005a59eb6cb59f6226ca819da0f55c",
+    "test_videos/Robbery/Robbery009_x264.mp4": "7e9905130cfd62fa0027d6d3b79ea4f8d035354ae4e7eb371647f7d745be4f20",
+    "test_videos/Robbery/Robbery010_x264.mp4": "2cb86e2100c209ce8022e8b15c7979403924e148679f7f27b42446e4ee7a0176",
+    "test_videos/Shoplifting/Shoplifting001_x264.mp4": "7af64fd7e96f81da3f91c9cd4bf531dc2d5968718cdb646822ea9895d71ff060",
+    "test_videos/Shoplifting/Shoplifting003_x264.mp4": "f1b14434430832e036c9b43ce979e457913ac50649d2a3bcff7be94c385c4654",
+    "test_videos/Shoplifting/Shoplifting004_x264.mp4": "c71351aad521f175593838ed3e9b6e681f51ff332cd9c2597244d239b701ed7b",
+    "test_videos/Shoplifting/Shoplifting005_x264.mp4": "b752e28446de1559726faf7ba41e1b8425e51554fb13640dccfc9906a6bd1193",
+    "test_videos/Shoplifting/Shoplifting006_x264.mp4": "69b685e5993eb8c5e8bf465bc40acf89d2b12acb8f654aa066ff32ac73225bcf",
+    "test_videos/Shoplifting/Shoplifting007_x264.mp4": "0cb77fc4ba04b0bac2545354149b8ad836217688d7567f90e124210476653efd",
+    "test_videos/Shoplifting/Shoplifting008_x264.mp4": "634da28cc1acb7b3a859697f2a41deb7fc7c5aae2b7081b8dc803b5c6f8bde00",
+    "test_videos/Shoplifting/Shoplifting009_x264.mp4": "3ee94418d4dbedbbc7a7068e9d0b290861d94021c9de9f7d0d459132e85be47d",
+    "test_videos/Shoplifting/Shoplifting010_x264.mp4": "717d68d3671d3f7638f80cc7db2e682599fceee21f15385431c569a1480d42ab",
+    "test_videos/Shoplifting/Shoplifting012_x264.mp4": "830646b3d414c6d2b49fda418b1ca571ec82791110d1cb0989db646521670c55",
+    "test_videos/Stealing/Stealing002_x264.mp4": "88acfce0d4442084f313e9a6537d93b49567a83f5c1756ccaf5ca21d9d6d455b",
+    "test_videos/Stealing/Stealing003_x264.mp4": "ce7983bbb834708b8316c72cb916b9cab0105e2f283c7f8e636d38b36ddd6b48",
+    "test_videos/Stealing/Stealing004_x264.mp4": "0eda49a9c80efd17e79aae13f318195c6a516151d82339f3c39f03fba5e80c89",
+    "test_videos/Stealing/Stealing006_x264.mp4": "f0a5836568a1ffa22f10ded52f7161248cda093ea5ca881432a1fd0f4feedce3",
+    "test_videos/Stealing/Stealing007_x264.mp4": "9c1667beb35370510af4048a6923e4fa5d8215f5bbc03fee5c83b27c9be704ff",
+    "test_videos/Stealing/Stealing008_x264.mp4": "cd642740e72beeed30ac589f2754a55ff08381faa3d7c8b6256f6ae97bd22cb9",
+    "test_videos/Stealing/Stealing009_x264.mp4": "856ad953895526c63aa67ba75aab3d99c78876dc5822421abf203d4e773aca78",
+    "test_videos/Stealing/Stealing010_x264.mp4": "b36e872a247c775835c313a55348117d517cc27302453a9c36c8534406dd014a",
+    "test_videos/Stealing/Stealing011_x264.mp4": "97ebf655ad4192fdfef01ec91c435f85d6e773257fe72a1458eacf5abdd2e04b",
+    "test_videos/Stealing/Stealing012_x264.mp4": "d1544b5b5fbd23a9cc8a088ffb56d59f2d4ffde2af9fdea900ccde3c2058c6ba",
+    "test_videos/Vandalism/Vandalism001_x264.mp4": "5a99f2fefb3343c05f2a782f3b2def137e7ac5365355e44084a409abd27f3402",
+    "test_videos/Vandalism/Vandalism002_x264.mp4": "1bcd10e27c99dee250b2ba0e7b5bb7180ad99bc8001862113af119d8a4c078fa",
+    "test_videos/Vandalism/Vandalism003_x264.mp4": "6affbfd0c23da681d74115f40c3298a03ab2952e81acad62f9b55c2084421f27",
+    "test_videos/Vandalism/Vandalism004_x264.mp4": "d7eeb647e1076b7480d178963152ac2584aa7563bfd0ac62809e7f492c146c40",
+    "test_videos/Vandalism/Vandalism005_x264.mp4": "f08017ed12c1d75a7efc7eb8b607ae481361e2bb32aaa304468acd8a486eaca6",
+    "test_videos/Vandalism/Vandalism006_x264.mp4": "407508a2a3587caac3b3e4b165983f494692301e400ed4c4bbed504c47ba9e56",
+    "test_videos/Vandalism/Vandalism007_x264.mp4": "940dda770f987fdd41c6c96f22abd5db8034a0bcdf578c3a772bdbcb129d0c4f",
+    "test_videos/Vandalism/Vandalism008_x264.mp4": "45ed31bbcc9d0759b9a74c784f64c7838f051c83b6b474debbfb9c6519b22e6c",
+    "test_videos/Vandalism/Vandalism009_x264.mp4": "7e99fb87bbbbcd2f52bcb621b6458c8daed35e9784da016f7f8f09f061056815",
+    "test_videos/Vandalism/Vandalism010_x264.mp4": "4a5eaa6b445a47b75f0fa38046f75021c6c3c6c8fd83e391f384675e48c80728"
+  },
+  "command": [
+    "experiments/harness.py",
+    "--methods",
+    "v3",
+    "--hashes-only",
+    "--workers",
+    "4",
+    "--out",
+    "experiments/results_v3_dev.csv"
+  ],
+  "drawtext_font": {
+    "path": "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "sha256": "6038a160b491e121c1f12c7bccb4a9c8730296e3adc1086a059404ed84b7451c"
+  },
+  "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers\nbuilt with gcc 16 (GCC)\nconfiguration: --prefix=/usr --disable-debug --disable-static --disable-stripping --enable-amf --enable-avisynth --enable-cuda-llvm --enable-lto --enable-fontconfig --enable-frei0r --enable-gmp --enable-gnutls --enable-gpl --enable-ladspa --enable-lcms2 --enable-libaom --enable-libass --enable-libbluray --enable-libbs2b --enable-libdav1d --enable-libdrm --enable-libdvdnav --enable-libdvdread --enable-libfreetype --enable-libfribidi --enable-libgsm --enable-libharfbuzz --enable-libiec61883 --enable-libjack --enable-libjxl --enable-libmodplug --enable-libmp3lame --enable-libopencore_amrnb --enable-libopencore_amrwb --enable-libopenjpeg --enable-libopenmpt --enable-libopus --enable-libplacebo --enable-libpulse --enable-librav1e --enable-librist --enable-librsvg --enable-librubberband --enable-libsnappy --enable-libsoxr --enable-libspeex --enable-libsrt --enable-libssh --enable-libsvtav1 --enable-libtheora --enable-libv4l2 --enable-libvidstab --enable-libvmaf --enable-libvorbis --enable-libvpl --enable-libvpx --enable-libwebp --enable-libx264 --enable-libx265 --enable-libxcb --enable-libxml2 --enable-libxvid --enable-libzimg --enable-libzmq --enable-nvdec --enable-nvenc --enable-opencl --enable-shared --enable-vapoursynth --enable-version3 --enable-vulkan --disable-decoder=magicyuv\nlibavutil      61. 19.100 / 61. 19.100\nlibavcodec     63. 24.100 / 63. 24.100\nlibavformat    63. 16.100 / 63. 16.100\nlibavdevice    63.  5.100 / 63.  5.100\nlibavfilter    12.  8.100 / 12.  8.100\nlibswscale     10.  5.100 / 10.  5.100\nlibswresample   7.  6.100 /  7.  6.100\n\nExiting with exit code 0\n",
+  "fixture_clips": {},
+  "git_commit": "5ceca3b32a26d1b6c5438bb08e365ab23ec6e8bb",
+  "git_dirty": false,
+  "harness_sha256": "854e58601e2413bbe5c53cddda44618b9632fcc6da6d70e5fcfe4ecad93057e1",
+  "hash_sources": {
+    "k2a/hash_v1.py": "06b3e6c0a09c884c1ac82f1811ae4495aaaf37f00030e69fb28fa34b568b33d3",
+    "k2a/hash_v2.py": "4c230034d75ce5650728564aa60f4dbb516baaa622183f154996075378a65d07",
+    "k2a/hash_v3.py": "b3f8ccc842c4f424f05dae04d8bfeeb69513140a87a56958036b5d4ce37bffb3",
+    "k2a/video.py": "1457cc47423f97e90ed3f5bb613e51573f822bf0dd9d28ec5a523c7f854dba46"
+  },
+  "hashes_only": true,
+  "input_files": {
+    "experiments/results.csv": "ff1dd2eaa9ec926ac9c1429f9cc192b974a185a0da2a9a44c6dd007270cddc37"
+  },
+  "manifest": "experiments/results.csv",
+  "match_bits": 12,
+  "methods": "v3",
+  "outputs": {
+    "results_v3_dev.csv": "4d115c619b94b227a55d0a5a4a07528c899b47cacf05344680092dd64c1b2a98"
+  },
+  "packages": {
+    "av": "19.1.0",
+    "imagehash": "4.3.2",
+    "numpy": "2.5.5",
+    "opencv-python-headless": "5.1.0.95",
+    "pillow": "13.0.0",
+    "scipy": "1.18.1"
+  },
+  "python": "3.13.12 (main, Feb  3 2026, 22:52:12) [Clang 21.1.4 ]",
+  "registration": null,
+  "uv_lock_sha256": "2237e2e8b27bca8a26b3297ad1a52c04b78d3ab007f5d356fb0a5f122569950f",
+  "variant": "d",
+  "videos": "test_videos",
+  "x264": "x264 - core 165 r3222 b35605a"
+}
