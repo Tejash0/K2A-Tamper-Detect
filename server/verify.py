@@ -409,8 +409,10 @@ class _Rows(NamedTuple):
         return [r for r in self.rows[i:j] if (r.start_ms + r.duration_ms) * 1000 > lo]
 
 
-def _walk(tr: _Track, rows: _Rows, c: int, work: _Work) -> list[_Bucket]:
-    """Every recorded bucket that lands whole inside the upload along alignment c."""
+def _walk(tr: _Track, rows: _Rows, c: int, work: _Work, edge: float = 1.0) -> list[_Bucket]:
+    """Every recorded bucket that lands inside the upload along alignment c, short by at most
+    `edge` frames at its ends (one by default: an offset at the edge of its plausible range can
+    put a bucket there; the shift search uses half, so it cannot gain buckets by squeezing)."""
     out = []
     near = rows.near(tr.start + c, tr.end + c)
     if not work.spend(len(near)):
@@ -421,8 +423,8 @@ def _walk(tr: _Track, rows: _Rows, c: int, work: _Work) -> list[_Bucket]:
         up, n = tr.words(starts)
         rec = hash_v2.words_of(row.k2a)
         for k in range(_usable(row)):
-            s = int(starts[k])  # half a frame of slack at the upload's edges; shown clipped
-            if n[k] and s >= tr.start - tr.step / 2 and s + BUCKET_US <= tr.end + tr.step / 2:
+            s = int(starts[k])  # shown clipped to the upload
+            if n[k] and s >= tr.start - edge * tr.step and s + BUCKET_US <= tr.end + edge * tr.step:
                 u = int(up[k])
                 out.append(_Bucket(row, k, s, s + BUCKET_US, (u ^ rec[k]).bit_count(), rec[k], u))
     return out
@@ -550,7 +552,7 @@ def _fit(
 ) -> tuple[list[_Run], list[list[_Bucket]]]:
     """Runs along an alignment (c refined by a shift search if asked), and its runs within
     NEAR_BITS: the stretches it could explain, for the rival test."""
-    walk = _walk(tr, rows, c, work)
+    walk = _walk(tr, rows, c, work, 0.5)
     if not _run_parts(walk, NEAR_BITS):
         return [], []
     parts = _run_parts(walk)
@@ -561,7 +563,7 @@ def _fit(
         r = round(BUCKET_US / 2 / tr.step)
         dists = []
         for dk in range(-r, r + 1):
-            moved = _walk(tr, rows, c - round(dk * tr.step), work)
+            moved = _walk(tr, rows, c - round(dk * tr.step), work, 0.5)
             dists.append((dk, {(x.row.seq, x.k): x.dist for x in moved}, len(moved)))
         cols = [key for key in ref if all(key in d for _, d, _ in dists)]
         totals = [(sum(d[key] for key in cols), -n, abs(dk), dk) for dk, d, n in dists]
@@ -657,7 +659,17 @@ def _content(tr: _Track, run: _Run) -> list[tuple[int, int, Span]]:
         u0, u1 = max(xs[0].u0, tau, run.lo), min(xs[-1].u1, tau + row.duration_ms * 1000, run.hi)
         if u1 <= u0:
             continue
-        kind = "matched" if len(xs) == _usable(row) else "partial"
+        # Matched only if the recorded interval shown covers the row's comparable extent: all
+        # its whole buckets, from its first frame (a cut can leave a straddling bucket matching).
+        # The slack is one frame at the best fit; the offset's own uncertainty is reported in
+        # offset_range_s, not spent here (it could hide a cut of up to half a bucket).
+        slack = tr.step + JOIN_US
+        whole = (
+            len(xs) == _usable(row)
+            and u0 - tau <= slack
+            and u1 - tau >= min(row.duration_ms * 1000, _usable(row) * BUCKET_US) - slack
+        )
+        kind = "matched" if whole else "partial"
         off = tr.s(tau)
         rng = (round(off + run.shifts[0] / 1e6, 3), round(off + run.shifts[1] / 1e6, 3))
         rec = round((u0 - tau) / 1e6, 3), round((u1 - tau) / 1e6, 3)

@@ -557,3 +557,55 @@ def test_cut_off_upload_with_edit_evidence_is_inconclusive():
     d = run(pts, bits, rows, truncated=True)
     assert d.verdict == "inconclusive"
     assert any(s.type == "foreign" for s in d.spans)  # the evidence is still shown
+
+
+# --- Stage 2 export oracle: offsets at a flat range's edge; labels from the extent shown ----
+
+
+def test_offset_at_the_edge_of_its_range_keeps_the_whole_row():
+    """Stage 2 crf28: the fit put segment 1 one frame early (the low end of its flat range);
+    its first bucket then began a frame before the upload and was dropped, so the whole segment
+    showed as partial with 0-1.2 s unresolved."""
+    rng = random.Random(41)
+    u = words(rng)
+    pts, bits = track((u, 0, 10), fps=30)  # the upload is all of the row, by construction
+    row = cand(A, 1, u, T0)
+    tr, work = verify._Track(pts, bits), verify._Work()
+    rows = verify._Rows([row], [row.start_ms], row.duration_ms)
+    early = row.start_ms * 1000 - (tr.start - round(tr.step))  # the row starts a frame early
+    assert [x.k for x in verify._walk(tr, rows, early, work, 0.5)] == list(range(1, 8))
+    walk = verify._walk(tr, rows, early, work)
+    assert [x.k for x in walk] == list(range(8))
+    run = verify._Run(A, early, walk, (0, round(tr.step)), lo=tr.start, hi=tr.end)
+    ((_, _, span),) = verify._content(tr, run)
+    assert (span.type, span.upload_from_s, span.upload_to_s) == ("matched", 0.0, 9.967)
+
+
+def test_row_shown_only_in_part_is_partial_whatever_its_bucket_count():
+    """Stage 2 cut_mid: segment 4's first 1.0 s was cut, but its straddling first bucket still
+    matched, so all 8 buckets were compared and the row was labelled matched from 0.243 s."""
+    rng = random.Random(42)
+    row = cand(A, 4, words(rng), T0)
+    us = verify.BUCKET_US
+    tr = verify._Track([i / 30 for i in range(600)], [0] * 600)
+    c = row.start_ms * 1000 - 9_000_000  # the row would start 9.0 s into the upload
+    buckets = [verify._Bucket(row, k, 9_000_000 + k * us, 9_000_000 + (k + 1) * us, 1, 0, 0)
+               for k in range(8)]  # fmt: skip
+    clipped = verify._Run(
+        A, c, buckets, (0, 0), lo=9_243_000, hi=19_000_000
+    )  # a junction at 9.243 s
+    ((_, _, span),) = verify._content(tr, clipped)
+    assert (span.type, span.record_from_s) == ("partial", 0.243)
+    whole = replace(clipped, lo=9_000_000)
+    assert verify._content(tr, whole)[0][2].type == "matched"
+
+
+def test_row_missing_its_first_half_second_is_partial():
+    # review of the labelling fix: offset uncertainty must not make a cut row "matched".
+    rng = random.Random(41)
+    w1, w2 = words(rng), words(rng)
+    rows = [cand(A, 1, w1, T0), cand(A, 2, w2, T0 + 10_000)]
+    d = run(*track((w1, 0, 10), (w2, 0.5, 10), fps=30), rows)
+    (s2,) = [s for s in d.spans if s.seq == 2]
+    # Bucket-constant synthetic words hide a shift inside a bucket, so only the label is asserted.
+    assert s2.type == "partial", s2

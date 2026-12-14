@@ -30,20 +30,7 @@ import make_exports as me  # noqa: E402
 SHOP = clip_path("Shoplifting", "Shoplifting003_x264.mp4")
 # Verifier defects these exports reveal (server/verify.py is not changed for them in Stage 2):
 # each is xfail only while the oracle reports exactly these problems, and nothing else.
-KNOWN = {
-    "crf28": (
-        "verify.match picks offset -0.033 s, the low end of its own range [-0.033, 0.0]; the"
-        " first bucket then falls one frame before the upload, so segment 1 is labelled partial"
-        " and 0-1.217 s unresolved although all of segment 1 is in the file",
-        [r"partial span 1\.217-9\.967 s: segment 1 is all there"],
-    ),
-    "cut_mid": (
-        "verify._content labels a row matched by its bucket count, not its extent: segment 4"
-        " is shown matched from recorded 0.243 s while its first 1.0 s is cut (the straddling"
-        " bucket stays within MATCH_BITS)",
-        [r"matched span 22\.257-32\.015 s: segment 4 is only partly there"],
-    ),
-}
+KNOWN: dict[str, tuple[str, list[str]]] = {}
 
 
 @pytest.fixture(scope="module")
