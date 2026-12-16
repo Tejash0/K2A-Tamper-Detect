@@ -176,6 +176,7 @@ It was picked from 48 grid variants on the 60 development clips (`experiments/ro
 On 180 unseen UCF-Crime clips (`experiments/roc_v3_heldout.md`, 1,224,468 negative pairs) it passed: no pair of different clips within 2 bits; false-accept rate 0.07 %, all of it from segments of the same static clip (856 of 6,060 same-clip pairs); 85.2 % of benign copies (CRF 23, CRF 28, half size) matched, 81.8 % on dark footage.
 The 512-bit pHash also passed, matching 96.2 %, but needs a wider on-chain field; a 256-bit DCT variant failed.
 In the system the hash matches a copy back to its recorded segment (`content_match`, perceptual similarity, not proof of origin). It is not a tamper detector.
+On the same held-out clips the whole verifier called no benign copy `edited` and matched no other time of the same clip, but 39 % of benign copies came back `ambiguous`, mostly still scenes (`experiments/heldout_verifier.md`).
 
 ## Contracts
 
