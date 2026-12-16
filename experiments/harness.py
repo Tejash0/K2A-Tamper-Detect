@@ -42,7 +42,7 @@ Cache:  experiments/.cache/roc_v2/; delete it to start from scratch. Every key h
         and tools() (full ffmpeg -version, libx264 build, overlay font file); per-file tracks:
         + hash_code() and the baseline functions; v3 digests (track_v3/): + v3_code() and
         track_v3; exports: + tools(), hash_code(), SEGMENTS and make_exports.py,
-        edge/segments.py, k2a/record.py.
+        edge/segments.py, k2a/record.py, k2a/hash_v3.py.
 """
 
 import argparse
@@ -434,7 +434,7 @@ def spans_clip(src: str) -> list[tuple]:
     """Stage 2 exports of the clip's first SEGMENTS segments, each verified against every
     segment of the clip and scored by make_exports.check()."""
     # keyed on the code too: changed exports, ground truth, camera id or row hashes are rebuilt
-    files = (me.__file__, inspect.getsourcefile(describe), me.record.__file__)
+    files = (me.__file__, inspect.getsourcefile(describe), me.record.__file__, h3.__file__)
     code = (*map(_sha, files), hash_code(), str(SEGMENTS), inspect.getsource(spans_clip))
     out = os.path.join(CACHE, "exports", _key(_sha(src), *tools(), *code))
     if not os.path.isdir(out):
@@ -599,7 +599,7 @@ def provenance(clips: list[dict], args: argparse.Namespace) -> dict:
         "packages": packages(),
         "python": sys.version,
         "match_bits": verify.MATCH_BITS,
-        "variant": h.DEFAULT_VARIANT,
+        "variant": h3.DEFAULT_VARIANT,
     }
 
 

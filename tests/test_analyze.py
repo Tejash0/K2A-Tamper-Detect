@@ -169,7 +169,7 @@ def test_sections_read_the_companion_files(tmp_path):
     assert "Every upload is footage" not in text  # a listed upload may hold another clip
     assert "valid seal" in text
     # no provenance: the verifier settings are the code's at analysis time, and say so
-    assert f"MATCH_BITS = {a.verify.MATCH_BITS}, variant {a.hash_v2.DEFAULT_VARIANT}" in text
+    assert f"MATCH_BITS = {a.verify.MATCH_BITS}, variant {a.hash_v3.DEFAULT_VARIANT}" in text
     assert "at analysis time; the run recorded none" in text
     assert "Not run: no `results_v2_spans.csv`." in a.spans_section(main)
 
@@ -353,8 +353,8 @@ def test_a_record_that_does_not_match_its_csv_is_not_used(tmp_path, monkeypatch)
     text = toy_report(tmp_path, {("original", "phash"): PHASH}, companions=True, **stale)
     assert "**does not match the run's provenance record**" in text
     assert "**`results_v2.csv` does not match the run's record" in text
-    now = f"MATCH_BITS = {a.verify.MATCH_BITS}, variant {a.hash_v2.DEFAULT_VARIANT}"
-    assert text.count(f"{now} (server/verify.py and k2a/hash_v2.py at analysis time; the run's "
+    now = f"MATCH_BITS = {a.verify.MATCH_BITS}, variant {a.hash_v3.DEFAULT_VARIANT}"
+    assert text.count(f"{now} (server/verify.py and k2a/hash_v3.py at analysis time; the run's "
                       "record does not match this file)") == 2  # fmt: skip
     assert "recorded by the run" not in text and "MATCH_BITS = 1," not in text.split("## Prov")[0]
     assert "c9.mp4" not in text  # the stale manifest does not feed the unranked list
@@ -625,8 +625,13 @@ def test_v3_heldout_takes_the_first_registered_candidate_that_passes(tmp_path, m
     path, reg, manifest = heldout_toy(tmp_path, monkeypatch)
     text = a.study_v3_heldout(path, str(tmp_path), reg, manifest)
     assert (tmp_path / "roc_v3_heldout.md").read_text() == text
-    assert f"| v3 | `{WINNER}` | 49 | 100.00% | 100.00% | 0 | 0.00% (0/6) | **yes** |" in text
-    assert "| phash | `phash` | 60 | 100.00% | 100.00% | 1 | 16.67% (1/6) | no |" in text
+    assert (
+        f"| v3 | `{WINNER}` | 49 | 100.00% | 100.00% | 0/6 | n/a (0/0) | 0.00% (0/6) | **yes** |"
+        in text
+    )
+    assert (
+        "| phash | `phash` | 60 | 100.00% | 100.00% | 1/6 | n/a (0/0) | 16.67% (1/6) | no |" in text
+    )
     assert "**Decision: K2A v3 norm.mean.nb.x**" in text and "INCOMPLETE" not in text
     assert "reason = dark; 1 with rows" in text
     assert "4 of 4 manifest clips have rows" in text
@@ -639,7 +644,10 @@ def test_v3_heldout_takes_the_first_registered_candidate_that_passes(tmp_path, m
 def test_v3_heldout_a_tie_at_t_fails_the_v3_code_and_dct_is_next(tmp_path, monkeypatch):
     path, reg, manifest = heldout_toy(tmp_path, monkeypatch, 50)  # a1-b1 is at 50 bits
     text = a.study_v3_heldout(path, str(tmp_path), reg, manifest)
-    assert f"| v3 | `{WINNER}` | 50 | 100.00% | 100.00% | 1 | 16.67% (1/6) | no |" in text
+    assert (
+        f"| v3 | `{WINNER}` | 50 | 100.00% | 100.00% | 1/6 | n/a (0/0) | 16.67% (1/6) | no |"
+        in text
+    )
     assert "**Decision: DCT-256**" in text
 
 

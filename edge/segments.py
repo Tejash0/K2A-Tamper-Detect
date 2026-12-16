@@ -4,7 +4,11 @@ import hashlib
 from dataclasses import dataclass
 from statistics import median
 
-from k2a import hash_v2
+from k2a import hash_v2, hash_v3
+
+# The hash this edge writes, as a short tag (a variant's name does not fit in the bytes32 batch
+# tag): v3np = hash_v3 "norm.128.nb.plus". Rows from before the switch are v2d (hash_v2 "d").
+HASH_TAG = {"norm.128.nb.plus": "v3np"}[hash_v3.DEFAULT_VARIANT]
 
 
 @dataclass(frozen=True)
@@ -24,7 +28,7 @@ def sha256_file(path: str) -> str:
 
 
 def describe(
-    path: str, start_s: float | None, end_s: float, variant: str = hash_v2.DEFAULT_VARIANT
+    path: str, start_s: float | None, end_s: float, variant: str = hash_v3.DEFAULT_VARIANT
 ) -> Described:
     """Hash the written file exactly as a verifier will, and fix its wall-clock span.
 
@@ -32,7 +36,7 @@ def describe(
     there); its start is then its end minus its decoded length, one frame
     interval included.
     """
-    pts, bits = hash_v2.frame_track(path, variant)
+    pts, bits = hash_v3.frame_track(path, variant)
     if not pts:
         raise ValueError(f"no frames decoded from {path}")
     words, _ = hash_v2.buckets(pts, bits, pts[0])

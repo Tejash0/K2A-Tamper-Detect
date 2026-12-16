@@ -13,11 +13,11 @@ Manifest: `heldout_manifest.csv` (sha256 `9718645567e34b201e3eb0924ece99b562b9a7
 
 Each registered (method, t) is tested once on the held-out clips. It passes with zero unrelated matches (pairs of two different clips within t; a tie at t is a match) and a false-accept rate over all held-out negatives, same-clip pairs included, <= 0.1%. The first candidate that passes, in the registered order, is the system's hash.
 
-| Candidate | Method | t | TPR | Dark TPR | Unrelated matches | FAR (all negatives) | Pass |
-|---|---|---|---|---|---|---|---|
-| v3 | `k2a_v3_norm.128.nb.plus` | 2 | 85.16% | 81.81% | 0 | 0.07% (856/1224468) | **yes** |
-| dct | `k2a_v3_dct` | 3 | 89.25% | 86.69% | 10 | 0.04% (456/1224468) | no |
-| phash | `phash` | 15 | 96.17% | 94.92% | 0 | 0.03% (421/1224468) | **yes** |
+| Candidate | Method | t | TPR | Dark TPR | Unrelated matches | Same-clip matches | FAR (all negatives) | Pass |
+|---|---|---|---|---|---|---|---|---|
+| v3 | `k2a_v3_norm.128.nb.plus` | 2 | 85.16% | 81.81% | 0/1218408 | 14.13% (856/6060) | 0.07% (856/1224468) | **yes** |
+| dct | `k2a_v3_dct` | 3 | 89.25% | 86.69% | 10/1218408 | 7.36% (446/6060) | 0.04% (456/1224468) | no |
+| phash | `phash` | 15 | 96.17% | 94.92% | 0/1218408 | 6.95% (421/6060) | 0.03% (421/1224468) | **yes** |
 
 **Decision: K2A v3 norm.128.nb.plus**
 
@@ -95,6 +95,6 @@ Held-out closest pairs, and FAR / TPR at fixed thresholds and at each method's d
 - Inputs: 180 clips and 0 fixture clips (path and sha256 of each in `results_v3_heldout_provenance.json`); experiments/heldout_manifest.csv sha256 `9718645567e34b201e3eb0924ece99b562b9a722f7a2357c02d94a31ac76e423`; uv.lock sha256 `2237e2e8b27bca8a26b3297ad1a52c04b78d3ab007f5d356fb0a5f122569950f`.
 - Builds: ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers (the whole `ffmpeg -version` output is in the record); libx264 `x264 - core 165 r3222 b35605a`; overlay font `/usr/share/fonts/TTF/DejaVuSans.ttf` (sha256 `6038a160b491e121c1f12c7bccb4a9c8730296e3adc1086a059404ed84b7451c`); PyAV's FFmpeg libavcodec 63.24.100, libavdevice 63.5.100, libavfilter 12.8.100, libavformat 63.16.100, libavutil 61.19.100, libswresample 7.6.100, libswscale 10.5.100.
 - Python 3.13.12 (main, Feb  3 2026, 22:52:12) [Clang 21.1.4 ]; av 19.1.0, imagehash 4.3.2, numpy 2.5.5, opencv-python-headless 5.1.0.95, pillow 13.0.0, scipy 1.18.1.
-- Verifier: MATCH_BITS = 12, variant d.
+- Verifier: not run (--hashes-only).
 
 Software: Python 3.13.12, numpy 2.5.5, av 19.1.0, opencv-python-headless 5.1.0.95, imagehash 4.3.2, ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers (at analysis time).

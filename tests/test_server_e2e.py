@@ -21,7 +21,7 @@ from websockets.sync.client import connect
 from edge.backup import Backup
 from edge.logbook import Logbook
 from edge.main import Agent, Config, build_chain
-from k2a import record
+from k2a import hash_v2, hash_v3, record
 from server import verify
 from server.api import Config as ServerConfig
 from server.api import create_app
@@ -168,12 +168,23 @@ def test_edge_to_server_end_to_end(tmp_path, chain):
         assert out["match"]["seq"] == seq1 and out["match"]["distance"] is None  # not decoded
         assert out["match"]["seal_delay_s"] >= 0
 
-        reenc = tmp_path / "reencoded.mp4"
-        ffmpeg("-i", file1, "-c:v", "libx264", "-crf", "28", "-pix_fmt", "yuv420p", str(reenc))
+        # Other bytes, same frames (a lossless re-encode): within the threshold by construction,
+        # a sealed content match. CRF-28 copies of this footage land on either side of the
+        # threshold (0 to 7 bits over 22 live segments): beyond it, never affirmed.
+        with sqlite3.connect(edge_dir / "logbook.sqlite3") as con:
+            (k2a1,) = con.execute("SELECT k2a FROM segments WHERE seq = ?", (seq1,)).fetchone()
+        reenc, lossy = tmp_path / "reencoded.mp4", tmp_path / "crf28.mp4"
+        ffmpeg("-i", file1, "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", str(reenc))
+        ffmpeg("-i", file1, "-c:v", "libx264", "-crf", "28", "-pix_fmt", "yuv420p", str(lossy))
+        assert hash_v2.hamming(hash_v3.segment_digest(str(reenc))[0], k2a1) <= verify.MATCH_BITS
         out = check(reenc)
         assert out["verdict"] == "content_match", out
         assert out["match"]["seq"] == seq1 and out["match"]["distance"] <= verify.MATCH_BITS
         assert out["trust"] == "sealed" and out["pq_signature"] == "valid"
+        out = check(lossy)
+        assert out["verdict"] != "edited", out  # a benign copy is never called edited
+        if hash_v2.hamming(hash_v3.segment_digest(str(lossy))[0], k2a1) > verify.MATCH_BITS:
+            assert out["verdict"] != "content_match", out
 
         # Never a content match to a wrong segment: the same generator 40 s later, another pattern.
         later, pattern = tmp_path / "mandelbrot_40s.mp4", tmp_path / "testsrc2.mp4"

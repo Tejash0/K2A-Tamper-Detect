@@ -1,3 +1,6 @@
+import shutil
+import subprocess
+
 import numpy as np
 import pytest
 from conftest import clip_path
@@ -176,3 +179,32 @@ def test_reference_index_is_the_latest_frame_at_least_the_lag_earlier():
         h.reference_index([0.0, 1.0, 0.9])
     with pytest.raises(ValueError, match="length"):
         h.track_bits([np.zeros((32, 32), dtype=np.uint8)], [])
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH")
+def test_frame_track_and_segment_digest_use_the_system_variant(tmp_path):
+    path = str(tmp_path / "clip.mp4")
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "mandelbrot=size=160x120:rate=15",
+         "-t", "12", "-c:v", "libx264", "-pix_fmt", "yuv420p", path],
+        check=True, timeout=120,
+    )  # fmt: skip
+    assert h.DEFAULT_VARIANT == "norm.128.nb.plus" and h.DEFAULT_VARIANT not in h.MOTION
+    frames = list(iter_frames(path))
+    head_pts, head_bits = h.frame_track(path, until=2.0)
+    assert head_pts == [t for t, _ in frames if t <= 2.0] and len(head_pts) == 31
+    assert head_bits == [h.frame_bits(g, None, h.DEFAULT_VARIANT) for _, g in frames[:31]]
+    pts, bits = h.frame_track(path)
+    assert len(pts) == len(frames) == 180 and pts[:31] == head_pts
+    assert h.segment_digest(path)[0] == hash_v2.digest(hash_v2.buckets(pts, bits, pts[0])[0])
+
+
+def test_track_bits_needs_ordered_times_only_for_motion_variants():
+    """Review fix: describe() must not newly fail on out-of-order frame times for the system
+    variant, which reads no reference frame; a motion variant still refuses them."""
+    frames = list(RNG.integers(0, 256, (3, 32, 32), dtype=np.uint8))
+    pts = [0.0, 1.0, 0.9]
+    out = h.track_bits(frames, pts, [h.DEFAULT_VARIANT])
+    assert out[h.DEFAULT_VARIANT] == [h.frame_bits(g, None, h.DEFAULT_VARIANT) for g in frames]
+    with pytest.raises(ValueError, match="decrease"):
+        h.track_bits(frames, pts, ["norm.128.mo2.plus"])

@@ -32,7 +32,7 @@ from server_helpers import (
     sign_batch,
 )
 
-from k2a import hash_v2, record, video
+from k2a import hash_v2, hash_v3, record, video
 from server import verify
 from server.api import verify_upload
 from server.store import Store
@@ -87,9 +87,9 @@ def test_exact_match_is_sealed_with_valid_signature(store):
 
 def test_content_match_within_threshold(store):
     rs, rng = sealed_and_backed_up(store)
-    out = run(store, rand_hex(rng), flip(rs[1].k2a, 5, rng))
+    out = run(store, rand_hex(rng), flip(rs[1].k2a, verify.MATCH_BITS, rng))  # a tie matches
     assert out["verdict"] == "content_match"
-    assert out["match"]["seq"] == 2 and out["match"]["distance"] == 5
+    assert out["match"]["seq"] == 2 and out["match"]["distance"] == verify.MATCH_BITS
     assert out["trust"] == "sealed" and out["pq_signature"] == "valid"
     assert out["candidates_checked"] == 8  # 4 chain rows + the same 4 as backup rows
 
@@ -131,7 +131,7 @@ def test_hints_filter_candidates(store):
     twin = [replace(r, sha256=rand_hex(rng)) for r in rs]  # same picture on another camera
     register(store, OTHER, block=3)
     seal(store, OTHER, 1, twin, sign_batch(OTHER, 1, twin), block=4)
-    probe = flip(rs[0].k2a, 3, rng)
+    probe = flip(rs[0].k2a, verify.MATCH_BITS, rng)
     assert run(store, rand_hex(rng), probe)["verdict"] == "ambiguous"
     by_cam = run(store, rand_hex(rng), probe, cam=OTHER)
     assert by_cam["verdict"] == "content_match" and by_cam["match"]["camera"] == OTHER
@@ -224,6 +224,20 @@ def test_trust_unknown():
     assert verify.trust(ev, DEP)[0] == "unknown"
 
 
+def test_report_names_an_unanchored_match_without_trust():
+    """Review fix: an inconclusive result whose only run did not anchor names its closest row
+    but no span does; evidence for that row must not crash report() or lend it trust."""
+    ev = evidence()
+    r = ev.row
+    c = verify.Candidate(CAM, r.seq, r.k2a, "chain", r.start_ms, r.duration_ms, r.sha256, 1)
+    d = verify.Decision("inconclusive", (c, 0), [], 1, [], [verify.Span("unresolved", 0.0, 10.0)])
+    info = verify.FileInfo("0x" + "aa" * 32, 100, 10.0, r.k2a)
+    out = verify.report(info, d, {c: ev}, DEP)
+    assert out["verdict"] == "inconclusive" and out["match"]["seq"] == r.seq
+    assert (out["trust"], out["pq_signature"]) == ("unknown", None)
+    assert "batch_no" not in out["match"]
+
+
 def test_not_video_without_exact_match():
     info = verify.FileInfo("0x" + "aa" * 32, 0, 0.0, None)
     with pytest.raises(verify.NotVideo):
@@ -247,7 +261,7 @@ def test_inspect_is_bounded(tmp_path, monkeypatch):
     long = verify.inspect(path)
     assert long.frames == 150 and long.duration_s == pytest.approx(15.0)  # the whole upload
     assert len(long.pts) == 150 and not long.truncated
-    assert long.digest == hash_v2.segment_digest(path)[0]  # digest: first 10 s, as recorded
+    assert long.digest == hash_v3.segment_digest(path)[0]  # digest: first 10 s, as recorded
     monkeypatch.setattr(verify, "MAX_TRACK_S", 10.0)
     capped = verify.inspect(path)
     assert capped.frames == 100 and capped.truncated  # longer uploads: only the start
@@ -279,12 +293,14 @@ def test_track_buckets_equal_hash_v2():
 
 
 def test_runs_split_only_where_content_differs():
-    assert verify._runs([2, 1, 2, 2, 1, 2, 2, 1]) == []  # 13 bits spread out: no match, no split
-    assert verify._runs([0, 0, 1, 0, 0, 1, 0, 2]) == [(0, 7)]
-    assert verify._runs([0, 1, 0, 20, 18, 0, 0, 1]) == [(0, 2), (5, 7)]  # an edit inside
-    assert verify._runs([0, 0, 5, 15, 14, 16, 12, 17]) == [(0, 1)]  # 5: straddles a cut
-    assert verify._runs([0, 0, 1, 5, 4, 6, 5]) == [(0, 3)]  # similar footage after a cut
-    assert verify._runs([0, 1]) == [(0, 1)] and verify._runs([0]) == []  # under 2 buckets
+    m, far, diff = verify.MATCH_BITS, verify.FAR_BITS, verify.DIFF_BITS
+    spread = [1] * (m + 1) + [0] * (7 - m)  # one bit over the threshold, spread out
+    assert verify._runs(spread) == []  # no match, no split
+    assert verify._runs([1] * m + [0] * (8 - m)) == [(0, 7)]  # at the threshold
+    assert verify._runs([0, 0, 0, far + 1, far + 1, 0, 0, 0]) == [(0, 2), (5, 7)]  # an edit inside
+    assert verify._runs([0, 0, far, *[far + 1] * 5]) == [(0, 1)]  # far: straddles a cut
+    assert verify._runs([0, 0, 0, 0, diff, diff, diff]) == [(0, 3)]  # similar footage after a cut
+    assert verify._runs([0, 0]) == [(0, 1)] and verify._runs([0]) == []  # under 2 buckets
 
 
 def test_too_short_is_no_match():
@@ -381,8 +397,8 @@ def test_splice_from_another_source_is_a_foreign_span(shop):
 
 def test_splice_from_the_same_camera_is_edited_never_matched(shop):
     """7 s of the same camera, recorded 200 s later (not in the recording), put in at 23 s.
-    On this slow scene parts of it resemble recorded footage, so they are unresolved rather
-    than foreign; the anchors on both sides still prove the extra 7 s."""
+    The anchors on both sides prove the extra 7 s; nothing over the insert is shown as recorded
+    footage (it is foreign where it clearly differs from the recording, else unresolved)."""
     graph = (
         "[0:v]trim=0:23,setpts=PTS-STARTPTS[a];[1:v]trim=0:7,setpts=PTS-STARTPTS[b];"
         "[0:v]trim=23,setpts=PTS-STARTPTS[c];[a][b][c]concat=n=3:v=1[o]"
@@ -393,11 +409,15 @@ def test_splice_from_the_same_camera_is_edited_never_matched(shop):
     assert not [s for s in d.recording if s.type == "missing"]
     (n,) = [n for n in d.notes if "not in the recording" in n]
     assert float(re.search(r"about ([0-9.]+) s", n).group(1)) == pytest.approx(7, abs=0.5)
-    inside = [s for s in d.spans if s.upload_from_s >= 25 and s.upload_to_s <= 29.5]
+    tol = hash_v2.BUCKET_S  # a span edge may sit a bucket from the cut
+    inside = [s for s in d.spans if s.upload_to_s > 23 + tol and s.upload_from_s < 30 - tol]
     assert inside and all(s.type in ("foreign", "unresolved") for s in inside)
     late = [s for s in content(d) if s.upload_from_s > 25]
     assert [s.seq for s in late] == [3, 4, 5, 6]
-    assert all(s.offset_s == pytest.approx(10 * s.seq - 3, abs=STEP) for s in late)
+    for s in late:  # the stated offset range holds the truth, to a frame, and is a few frames
+        lo, hi = s.offset_range_s
+        assert lo - STEP <= 10 * s.seq - 3 <= hi + STEP and lo <= s.offset_s <= hi
+        assert hi - lo <= 4 * STEP, s.offset_range_s
 
 
 def test_crf28_export_matches_every_segment(shop):

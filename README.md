@@ -1,7 +1,7 @@
 # K2A - blockchain-anchored perceptual hashing for CCTV evidence
 
 An edge camera agent records video as consecutive segments with a 10-second target length.
-Each segment gets a row: SHA-256 of the bytes and a 256-bit K2A-Hash v2 of the content.
+Each segment gets a row: SHA-256 of the bytes and a 256-bit perceptual hash of the content (K2A v3).
 The camera signs every row and every batch with ML-DSA-44 (FIPS 204, quantum-safe).
 One Merkle root per batch is sealed on the `EvidenceLogV2` contract; when capture resumes after a time discontinuity, the edge declares the gap on-chain.
 A verification server answers one question about an uploaded file: which recorded segment is this, and how far can that be trusted?
@@ -79,7 +79,7 @@ Only an exact SHA-256 match with a valid seal proves where a file came from. Eve
 | `verdict` | `basis` | Meaning |
 |---|---|---|
 | `exact` | `sha256` | SHA-256 of the whole upload matches a recorded segment. Exact matches win, ignore the `camera` and time hints, and are not decoded (`file.frames` and `file.duration_s` are null) |
-| `content_match` | `perceptual` | Looks like one continuous stretch of one camera's recording: every comparable part within the K2A v2 threshold (12 bits per 10 s), nothing recorded skipped, every matched run unambiguous and with enough change over time (below). A re-encode or a trimmed copy looks like this |
+| `content_match` | `perceptual` | Looks like one continuous stretch of one camera's recording: every comparable part within the match threshold (2 bits per 10 s, K2A v3), nothing recorded skipped, every matched run unambiguous and with enough change over time (below). A re-encode or a trimmed copy looks like this |
 | `edited` | `perceptual` | Looks like recorded footage with changes: footage skipped (`match.recording`), `foreign` or `altered` spans, or a jump to another camera or back in time |
 | `ambiguous` | `perceptual` | Other recorded footage (another camera, or a time at least 1.25 s away) looks about as similar (within 2 bits per 10 s on the same stretch, over half of its evidence), and nothing else locates it |
 | `inconclusive` | `perceptual` | Similar to recorded footage, but not even the similarity is settled: too little change over time (a static or quiet scene looks like other times of the same camera), parts not verified, the file goes on past what was examined, or a search budget was reached (`notes` says which) |
@@ -96,7 +96,7 @@ An upload that matches no recorded bytes and does not decode as video gets HTTP 
 Trust always describes a stored row, never the uploaded file. With `basis: sha256` the upload is that row's file. With `basis: perceptual` it is the trust of the reference row the upload looks like: the top-level `trust` of a `content_match` or `edited` is the weakest among its `matched` and `partial` spans, and for other verdicts it is `unknown`. Trust is attached only if the stored row is still the matched one (every committed field: seq, start, duration, event flag, SHA-256, k2a).
 The verifier checks the ML-DSA signature off-chain; the contract only authorises the camera's submitter and records the signature hash in its `BatchSealed` event.
 The submitter's Ethereum key never makes a row `sealed`: it is not the camera and it is not quantum-safe.
-The 12-bit match threshold is provisional until the iteration-2 ROC study.
+The 2-bit match threshold was fixed on the 60 development clips and confirmed on 180 held-out clips (`experiments/roc_v3_heldout.md`).
 
 ### Spans: what the upload looks like, stretch by stretch
 
@@ -106,22 +106,23 @@ The 12-bit match threshold is provisional until the iteration-2 ROC study.
 |---|---|
 | `matched` | Looks like a whole recorded segment |
 | `partial` | Looks like part of a recorded segment (a trimmed end, or the side of a cut) |
-| `altered` | Sits where a recorded segment belongs on both sides' alignment, but clearly differs from it |
-| `foreign` | Looks like nothing recorded: 3.75 s or more with no similar footage after a complete search |
+| `altered` | Sits where a recorded segment belongs on both sides' alignment, but clearly differs from it at every plausible offset of those anchors: a 1.25 s bucket over 12 bits, or 2.5 s or more averaging 8 bits per bucket (every benign copy of the 60 development clips stays at or under 9 and 5.5). Only those buckets are altered, not the whole segment |
+| `foreign` | Looks like nothing recorded: 3.75 s or more that clearly differs (as for `altered`) from the recording along every neighbouring alignment, after a complete search. A stretch only just over the threshold is `unresolved`, never `foreign` |
 | `unresolved` | No evidence either way: too short to compare, similar without enough change over time, between edits, or not examined |
 
 `match.recording` lists what the recording holds that the upload skips, at the place in the upload where it is skipped: `missing` (a known row's footage), `gap` (between consecutive seqs, so nothing was recorded) and `unindexed` (a seq hole: the store lacks those rows, so what was there is unknown).
 
 Each span has `upload_from_s`/`upload_to_s` (seconds from the upload's earliest frame), `camera`, `seq`, `source`, `record_from_s`/`record_to_s` (from the segment's first frame, within its duration), `offset_s` (upload time of the segment's first frame) and `offset_range_s` (the offsets that fit about as well), `distance` and `buckets` (bits over the 1.25 s buckets compared), and its own `trust` and `pq_signature`.
 
-Temporal evidence: a matched run must reproduce at least 8 of the recording's bit changes between consecutive buckets, and 4 per 10 s of its length. A static or quiet scene looks like the same camera at other times; only the changes tell the times apart. With the first 60 s of `Shoplifting003` as the archive, 98 later 10 s windows (CRF 23 and 28) gave no `content_match` or `edited` (49 `no_match`, 44 `ambiguous`, 5 `inconclusive`), while trimmed, cut and spliced copies of the archive kept their verdicts. Other same-camera clips can still look like recorded footage (`tests/fixtures/same_camera_negatives.json`); the iteration-2 ROC study measures this.
+Temporal evidence: a matched run must reproduce at least 8 of the recording's bit changes between consecutive buckets, and 4 per 10 s of its length. A static or quiet scene looks like the same camera at other times; only the changes tell the times apart. With the first 60 s of `Shoplifting003` as the archive, 98 later 10 s windows (CRF 23 and 28) gave no `content_match` or `edited` (49 `no_match`, 44 `ambiguous`, 5 `inconclusive`), while trimmed, cut and spliced copies of the archive kept their verdicts. Re-checked with K2A v3 on the 60 development clips: 137 uploads of other times of the same clip gave no `content_match` or `edited` (80 `no_match`, 45 `ambiguous`, 12 `inconclusive`); the fixture cases are in `tests/fixtures/same_camera_negatives.json`.
 
-Limits (all thresholds are provisional until the iteration-2 ROC study):
+Limits (the match threshold is measured on held-out clips; the span margins and the temporal-evidence rule are set on the 60 development clips):
 
 - It describes similarity; it does not detect tampering in general. A change within the threshold (an overlay, a few frames, a short cut) looks matched.
-- At least 2 whole buckets (2.5 s) are needed to compare. Slivers under 1.25 s at edges and junctions are `unresolved` and do not block a `content_match`.
-- Offsets are as precise as `offset_range_s`, which widens wherever the fit is flat. Offset shifts under 1.25 s (a short edit, or playback a few per cent slower or faster) are reported as unresolved, not as cuts or repeats; skipped footage is given as bounds.
-- Only the first 10 minutes of an upload are compared, decoding stops after 60 s of work, at most 100,000 candidate rows are read, and comparisons, alignments and votes are capped; any cap that could hide similar footage makes the result `inconclusive` with a "search incomplete" note.
+- At least 2 whole buckets (2.5 s) are needed to compare. Slivers under 1.25 s at edges and junctions are `unresolved` and do not block a `content_match`, unless a whole bucket compared there failed. So a small change (up to 12 bits) within the first or last 1.25 s can pass as `content_match` when a slightly shifted offset explains the rest; that stretch is then shown as `unresolved`.
+- Offsets are only about as precise as `offset_range_s`, which widens wherever the fit is flat. On the development exports 1,343 of 1,379 `matched` and `partial` spans are within 0.1 s of the true offset; 33 are up to 0.5 s off, 3 name footage the export does not hold, and for 20 the truth lies outside the stated range. Offset shifts that every plausible offset puts under 1.25 s (a short edit, or playback a few per cent slower or faster) are reported as unresolved, not as cuts or repeats; skipped footage is given as bounds.
+- One archive holds one perceptual hash: rows carry no hash version of their own (their batch's `sw_version` does), so rows recorded before K2A v3 (`v2d`) would be compared as v3 and miss. The edge refuses to append to a logbook of another hash.
+- Only the first 10 minutes of an upload are compared, decoding stops after 60 s of work, at most 100,000 candidate rows are read, and comparisons, alignments and votes are capped; any cap that could hide similar footage makes the result `inconclusive` (or leaves it `ambiguous`) with a "search incomplete" note.
 
 ## Tests
 
@@ -159,14 +160,22 @@ Measured over 60 UCF-Crime clips (`experiments/results.csv`):
 - d' between brightened copies and unrelated clips is 0.10 for K2A, against 9.61 for pHash and 7.48 for dHash. The large brightness distance is decorrelation, not detection.
 - The threshold comes from the same 60 clips, so every rate is in-sample.
 
-### K2A v2 (this system, `k2a/hash_v2.py`)
+### K2A v2 (`k2a/hash_v2.py`, replaced by v3)
 
 256 bits per 10 s segment: 8 buckets of 1.25 s, 32 bits each, anchored to presentation time.
 The default variant `d` compares the mean of each 8x8 block's two diagonals with 128 and with the same mean of the next block in its row (wrapping around).
 On dark footage it sets more bits than absolute thresholds alone: 68.7 of 256 on average against 25.8 for variant `a`.
 On the first 10 s of the 20 darkest clips, with a libx264 CRF-28 re-encode (`experiments/v2_precheck.md`): re-encode distance mean 0.8, max 5; unrelated pairs min 19; no unrelated pair within 8 bits.
-In the system it is used to match a re-encoded copy back to its recorded segment.
-It is not yet validated as a tamper detector: the variant and the 12-bit threshold are provisional until the iteration-2 ROC study.
+The iteration-2 ROC study over all 60 clips (`experiments/roc_v2.md`) gave it no threshold under the registered rule (zero matches between different clips in leave-one-category-out, false-accept rate at most 0.1 %): different clips collided under simulated low light, and pairs of segments from one static scene pushed the false-accept rate over the cap even at 1 bit.
+
+### K2A v3 (this system, `k2a/hash_v3.py`)
+
+The same 8 buckets and 256-bit digest; only the 32 bits per frame change.
+The system variant `norm.128.nb.plus` first stretches each 32x32 frame between its 2nd and 98th luma percentiles, then takes each 8x8 block's mean over its two centre rows and two centre columns (the "+" cross), and compares it with 128 and with the next block in its row.
+It was picked from 48 grid variants on the 60 development clips (`experiments/roc_v3_dev.md`), with its threshold fixed at 2 bits before the held-out run (`experiments/roc_v3_dev_registration.json`). One held-out clip, `Arson023`, had been opened earlier to count set bits; no distances were computed on it.
+On 180 unseen UCF-Crime clips (`experiments/roc_v3_heldout.md`, 1,224,468 negative pairs) it passed: no pair of different clips within 2 bits; false-accept rate 0.07 %, all of it from segments of the same static clip (856 of 6,060 same-clip pairs); 85.2 % of benign copies (CRF 23, CRF 28, half size) matched, 81.8 % on dark footage.
+The 512-bit pHash also passed, matching 96.2 %, but needs a wider on-chain field; a 256-bit DCT variant failed.
+In the system the hash matches a copy back to its recorded segment (`content_match`, perceptual similarity, not proof of origin). It is not a tamper detector.
 
 ## Contracts
 
@@ -189,7 +198,7 @@ The V1 deployment record and its compiled artifact are tracked in `ignition/depl
 | `tests/` | pytest suite |
 | `scripts/` | `register_camera.py`, `smoke.sh`, gas scripts, `export_abi.py` |
 | `models/yolov8n-320.onnx` | Person detector |
-| `experiments/` | Paper 1 harness (`results.csv` is ground truth), the v2 pre-check, and `make_exports.py`: edited copies of recorded footage (trims, cuts, splice, replace, re-encodes, photometric) with a ground-truth `expected/<name>.json` each, computed from the applied edits, never from the verifier |
+| `experiments/` | Paper 1 harness (`results.csv` is ground truth), the v2 pre-check, `make_exports.py` (edited copies of recorded footage: trims, cuts, splice, replace, re-encodes, photometric, each with a ground-truth `expected/<name>.json` computed from the applied edits, never from the verifier), and the iteration-2 study: `harness.py` and `analyze.py` (`roc_v2.md`, `roc_v3_dev.md`, `roc_v3_heldout.md`, each with a provenance record) and the held-out clip list `heldout_manifest.csv` |
 | `dev.sh` | Local stack up/down |
 
 ## Paper

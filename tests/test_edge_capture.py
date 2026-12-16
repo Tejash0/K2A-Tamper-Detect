@@ -10,7 +10,7 @@ import pytest
 
 from edge.main import Agent, Config
 from edge.segments import sha256_file
-from k2a import hash_v2
+from k2a import hash_v3
 
 pytestmark = [
     pytest.mark.live,
@@ -57,7 +57,7 @@ def test_capture_restart_and_gap(tmp_path):
     assert all(abs(d - 10_000) <= 100 for _, _, d, *_ in rows[:2])
     for _, _, _, sha, k2a, path in rows:
         assert os.path.exists(path) and sha256_file(path) == sha
-        assert hash_v2.segment_digest(path)[0] == k2a  # edge hash == verifier hash
+        assert hash_v3.segment_digest(path)[0] == k2a  # edge hash == verifier hash
     assert ops == [("batch", 1, 1, 2, None), ("batch", 2, 3, 3, None)]
     assert os.listdir(tmp_path / "incoming") == []
 

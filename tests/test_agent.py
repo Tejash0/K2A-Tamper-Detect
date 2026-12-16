@@ -11,7 +11,7 @@ import pytest
 
 from edge.capture import Capture, Closed
 from edge.logbook import ClockError
-from edge.main import Agent, Config, RunDone
+from edge.main import VERSION, Agent, Config, RunDone, sw_version
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH")
 
@@ -196,3 +196,8 @@ def test_alerts_carry_the_detector_name(tmp_path):
     a.frames.close()
     a._detect()
     assert sent == [(1.0, "person")]
+
+
+def test_sw_version_names_the_hash_in_bytes32():
+    tag = sw_version()
+    assert len(tag) == 32 and tag.rstrip(b"\0") == f"k2a-edge/{VERSION} v3np".encode()

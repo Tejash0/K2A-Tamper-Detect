@@ -37,33 +37,49 @@ import time
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import accumulate
 from typing import NamedTuple
 
 import numpy as np
 
-from k2a import hash_v2, record
+from k2a import hash_v2, hash_v3, record
 from k2a.video import VideoError, iter_frames
 
-# Provisional: experiments/v2_precheck.md measured re-encodes at max 5 bits and
-# unrelated dark pairs at min 19 (variant d). The final value comes from the
-# iteration-2 ROC study.
-MATCH_BITS = 12
+# Registered for K2A v3 norm.128.nb.plus (experiments/roc_v3_dev_registration.json, t = 2):
+# zero unrelated matches and FAR <= 0.1 % on dev and on 180 held-out clips; TPR 85-90 % for
+# benign re-encodes (experiments/roc_v3_heldout.md).
+MATCH_BITS = 2
 AMBIGUOUS_BITS = 2  # a rival this close to the best match makes the answer ambiguous
 NEAR_BITS = MATCH_BITS + AMBIGUOUS_BITS  # rivals are kept up to here (the v0 margin)
-FAR_BITS = MATCH_BITS // 2  # one bucket this far off is content that differs there
-DIFF_BITS = MATCH_BITS // 4  # twice the match rate: a stretch this far off differs too
+# Where a run may split: the margins keep their values from MATCH_BITS 12 (at 2 they would be 1
+# and 0, and one bit of re-encode noise would split a segment).
+FAR_BITS = 6  # one bucket this far off splits a run: the content changes there
+DIFF_BITS = 3  # so does a stretch of MIN_BUCKETS or more averaging this per bucket
+# Labelling a stretch altered or foreign says it was edited, so it needs clear evidence: well
+# beyond every benign copy on the dev clips (results_v3_dev.csv, CRF 23, CRF 28 and half size
+# of 2,466 segments, 19,728 buckets: no bucket over 9 bits, no 2 or more averaging over 5.5),
+# with room for unseen footage and alignment error. Unrelated footage: half its buckets are 15
+# or more bits off.
+CHANGED_BITS = 12  # one bucket over this differs from the recording ...
+CHANGED_RATE = 8  # ... and so do MIN_BUCKETS or more, each over DIFF_BITS, averaging this
 MIN_BUCKETS = 2  # 2.5 s: the shortest stretch that can match on its own
+OFFSET_STEP_US = 50_000  # plausible offsets are tried this far apart (4 % of a bucket)
+PICK_US = 100_000  # how far an offset may move from the best core fit to explain more buckets
+REFITS = 6  # at most this many shift searches per alignment, each from the last one's offset
 EVIDENCE_BITS = 8  # recorded bit changes a run must reproduce ...
 EVIDENCE_RATE = 4  # ... and per 8 buckets of it; see _conclusive
 MAX_TRACK_S = 600.0  # the upload is compared up to 10 minutes from its earliest frame
 MAX_FRAMES = 300 * 600  # 300 fps over MAX_TRACK_S; more is not camera footage
 MAX_PTS_S = 2.0**32  # about 136 years; larger frame times are crafted, not recorded
 DECODE_S = 60.0  # wall-clock decode budget per upload; the rest is reported unresolved
-# shortcut: EVIDENCE_BITS and EVIDENCE_RATE are calibrated on one clip (Shoplifting003); Stage 3
-# recalibrates them on the 60-clip set with held-out same-camera times as negatives.
+# shortcut: EVIDENCE_BITS and EVIDENCE_RATE were set on one clip with K2A v2 d and re-checked at v3
+# on the 60 dev clips only (see _conclusive); no held-out same-camera check yet.
 # shortcut: DECODE_S is wall-clock and checked between frames, so a loaded server examines less
 # (reported as unresolved); a pixel budget would make it deterministic.
 MAX_ROWS = 100_000  # candidate rows read per upload (about 11 camera-days)
+# shortcut: a candidate does not carry its batch's hash tag (sw_version), so rows of another hash
+# (v2d before K2A v3) would be compared as v3 and miss; the edge refuses a mixed logbook. Join the
+# tag in store.candidates if an archive ever holds both.
 # shortcut: the rows read are held in memory (about 0.5 KB each, 50 MB at MAX_ROWS); a word
 # index in SQLite would let the server seed without reading every candidate row.
 MAX_HITS = 4096  # recorded buckets per upload word; more hides rivals, so the search stops
@@ -79,6 +95,8 @@ PERCEPTUAL = (
 )
 
 BUCKET_US = round(hash_v2.BUCKET_S * 1_000_000)
+# shortcut: inspect gives frame_bits no reference frame; a motion variant needs reference_index.
+assert hash_v3.DEFAULT_VARIANT not in hash_v3.MOTION
 _BITS = [1 << i for i in range(32)]
 _SHIFTS = np.arange(32, dtype=np.uint64)
 
@@ -178,7 +196,8 @@ def sha256_file(path: str) -> str:
 
 
 def inspect(path: str, sha: str | None = None, budget_s: float = DECODE_S) -> FileInfo:
-    """The upload's normalised frame track and the v2 digest of its first segment's span.
+    """The upload's normalised frame track (K2A v3 per-frame bits, the system variant) and the
+    digest of its first segment's span.
 
     Decoding is bounded for untrusted uploads: MAX_FRAMES frames and sane timestamps (else it
     does not decode as video); it stops once the decoded span exceeds MAX_TRACK_S or after
@@ -200,7 +219,7 @@ def inspect(path: str, sha: str | None = None, budget_s: float = DECODE_S) -> Fi
                 more = True  # past the compared span, or out of time
                 break
             pts.append(t)
-            bits.append(hash_v2.frame_bits(gray, hash_v2.DEFAULT_VARIANT))
+            bits.append(hash_v3.frame_bits(gray, None, hash_v3.DEFAULT_VARIANT))
     except VideoError:
         pts, bits = [], []
     tr = _Track(pts, bits)
@@ -227,7 +246,8 @@ def decide(
         if hits[0][1]:
             notes.append(
                 f"identical bytes, but the recorded k2a differs by {hits[0][1]} bits from the"
-                " recomputed one: the recorder used another hash variant or version"
+                f" recomputed K2A v3 {hash_v3.DEFAULT_VARIANT} one: the recorder used another"
+                " hash variant or version"
             )
         c, dist = hits[0]
         d = c.duration_ms / 1000
@@ -353,8 +373,8 @@ def _runs(dist: Sequence[int], bits: int = MATCH_BITS, base: int = 0) -> list[tu
     """(first, last) of each matching run in one row's contiguous bucket distances.
 
     The whole list if it fits (so a whole segment is judged as in v0). Otherwise it is split
-    only where the content clearly differs: at a bucket over FAR_BITS (a neighbour of which
-    may straddle the cut and is dropped if that makes the part fit), or before a stretch of
+    only where the content changes: at a bucket over FAR_BITS (a neighbour of which may
+    straddle the cut and is dropped if that makes the part fit), or before a stretch of
     MIN_BUCKETS or more averaging DIFF_BITS. Noise spread over a segment never splits it.
     """
     n = len(dist)
@@ -409,14 +429,25 @@ class _Rows(NamedTuple):
         return [r for r in self.rows[i:j] if (r.start_ms + r.duration_ms) * 1000 > lo]
 
 
-def _walk(tr: _Track, rows: _Rows, c: int, work: _Work, edge: float = 1.0) -> list[_Bucket]:
+def _walk(
+    tr: _Track,
+    rows: _Rows,
+    c: int,
+    work: _Work,
+    edge: float = 1.0,
+    room: tuple[int, int] = (0, 0),
+    span: tuple[int, int] | None = None,
+) -> list[_Bucket]:
     """Every recorded bucket that lands inside the upload along alignment c, short by at most
     `edge` frames at its ends (one by default: an offset at the edge of its plausible range can
-    put a bucket there; the shift search uses half, so it cannot gain buckets by squeezing)."""
+    put a bucket there; the shift search uses half, so it cannot gain buckets by squeezing),
+    plus `room` µs at the start and the end. span: only rows reaching that upload interval."""
     out = []
-    near = rows.near(tr.start + c, tr.end + c)
+    lo, hi = span or (tr.start, tr.end)
+    near = rows.near(lo + c, hi + c)
     if not work.spend(len(near)):
         return out
+    first, last = tr.start - edge * tr.step - room[0], tr.end + edge * tr.step + room[1]
     for row in near:
         tau = row.start_ms * 1000 - c
         starts = tau + BUCKET_US * np.arange(hash_v2.BUCKETS, dtype=np.int64)
@@ -424,7 +455,7 @@ def _walk(tr: _Track, rows: _Rows, c: int, work: _Work, edge: float = 1.0) -> li
         rec = hash_v2.words_of(row.k2a)
         for k in range(_usable(row)):
             s = int(starts[k])  # shown clipped to the upload
-            if n[k] and s >= tr.start - edge * tr.step and s + BUCKET_US <= tr.end + edge * tr.step:
+            if n[k] and s >= first and s + BUCKET_US <= last:
                 u = int(up[k])
                 out.append(_Bucket(row, k, s, s + BUCKET_US, (u ^ rec[k]).bit_count(), rec[k], u))
     return out
@@ -467,9 +498,13 @@ def _conclusive(run: _Run) -> bool:
     at the same place: at least EVIDENCE_BITS, and EVIDENCE_RATE per 8 buckets so that a long
     run of quiet footage cannot add up a little evidence everywhere. A static or slowly
     changing scene matches the same camera at other times within MATCH_BITS; only the changes
-    pin the time. Calibration (2026-12-13, Shoplifting003 first 60 s as archive): 98 later
-    10 s windows (CRF 23 and 28) reproduced at most 3; copies 16-21 per active segment, 71-95
-    per minute; quiet segments 1-4, so their lone copies are inconclusive.
+    pin the time. Set with K2A v2 d (2026-12-13, Shoplifting003 first 60 s as archive): 98
+    later 10 s windows (CRF 23 and 28) reproduced at most 3; copies 16-21 per active segment,
+    71-95 per minute; quiet segments 1-4, so their lone copies are inconclusive. Re-checked at
+    v3 norm.128.nb.plus (2026-12-14, the 60 dev clips): the 90 runs taken on 137 same-camera
+    uploads reproduced at most 3; of 150 runs on benign copies (CRF 23, CRF 28, half size,
+    both ends trimmed, 33 clips) 90 pass. EVIDENCE_BITS 8 keeps 5 bits of margin over the
+    same-camera runs; the price is 8 benign runs with 4 to 7 changes left inconclusive.
     """
     got = sum(_changes(run))
     return got >= EVIDENCE_BITS and got * hash_v2.BUCKETS >= EVIDENCE_RATE * run.n
@@ -542,39 +577,90 @@ def _seed(tr: _Track, rows: Iterable[Candidate], work: _Work) -> tuple[dict, lis
         if len(chosen) == MAX_MAPPINGS:
             work.cut.add("alignments")
             break
-        chosen.append((k[0], exact[k]))
+        # Seed at the most voted of the smoothed bins: on footage that changes every frame only
+        # the exact alignment fits, and a neighbour bin's seed is a frame off.
+        top = max((j for j in ((k[0], k[1] + d) for d in (0, -1, 1)) if j in votes), key=votes.get)
+        chosen.append((k[0], exact[top]))
         taken.add(k)
     return by_cam, chosen, checked
 
 
+def _frame_offsets(tr: _Track, rows: _Rows, c: int) -> list[int]:
+    """Alignments within two frames of c that put the first frame of the earliest row it
+    reaches on an upload frame, nearest first (on a frame grid of the upload's median step)."""
+    near = rows.near(tr.start + c, tr.end + c)
+    if not near or not tr.step:
+        return []
+    start = near[0].start_ms * 1000 - tr.start
+    m0 = (start - c) / tr.step  # the row's first frame, in upload frames
+    ms = sorted(range(math.floor(m0) - 1, math.ceil(m0) + 2), key=lambda m: abs(m - m0))
+    return [x for x in (start - round(m * tr.step) for m in ms) if x != c]
+
+
 def _fit(
-    tr: _Track, rows: _Rows, cam: str, c: int, work: _Work, refine: bool
+    tr: _Track, rows: _Rows, cam: str, c: int, work: _Work, refine: bool, done: Sequence[int] = ()
 ) -> tuple[list[_Run], list[list[_Bucket]]]:
-    """Runs along an alignment (c refined by a shift search if asked), and its runs within
-    NEAR_BITS: the stretches it could explain, for the rival test."""
+    """Runs along an alignment (c refined by a shift search if asked, stopping where it reaches
+    an alignment in `done`, already refined), and its runs within NEAR_BITS: the stretches it
+    could explain, for the rival test."""
     walk = _walk(tr, rows, c, work, 0.5)
-    if not _run_parts(walk, NEAR_BITS):
+    parts = _run_parts(walk, NEAR_BITS)
+    # Bucket majorities can be a frame wide; then only an offset that puts the recorded frames
+    # on the upload's fits, and a seed a frame or two off finds nothing.
+    for alt in [] if parts else _frame_offsets(tr, rows, c):
+        if "comparisons" in work.cut:
+            break
+        walk = _walk(tr, rows, alt, work, 0.5)
+        parts = _run_parts(walk, NEAR_BITS)
+        if parts:
+            c = alt
+            break
+    if not parts:
         return [], []
-    parts = _run_parts(walk)
     shifts = (0, 0) if refine else (-BUCKET_US // 2, BUCKET_US // 2)
-    if parts and refine:
+    # A seed can sit up to half a bucket off, where at MATCH_BITS only slivers of the true run
+    # fit and a fit on them is flat: fit on the stretches within NEAR_BITS, and again from the
+    # refined offset while its stretches grow. Only a seed where something matches is refined
+    # (a quiet scene is near most of its recording).
+    for _ in range(REFITS if refine and _run_parts(walk) else 0):
         # Run ends may straddle a cut or run on into similar footage; fit on the cores.
         ref = {(x.row.seq, x.k) for p in parts for x in (p[2:-2] if len(p) > 4 else p[1:-1] or p)}
         r = round(BUCKET_US / 2 / tr.step)
-        dists = []
+        dists, walks = [], {}
         for dk in range(-r, r + 1):
-            moved = _walk(tr, rows, c - round(dk * tr.step), work, 0.5)
-            dists.append((dk, {(x.row.seq, x.k): x.dist for x in moved}, len(moved)))
+            walks[dk] = _walk(tr, rows, c - round(dk * tr.step), work, 0.5)
+            dists.append((dk, {(x.row.seq, x.k): x.dist for x in walks[dk]}, len(walks[dk])))
+            if "comparisons" in work.cut:
+                break
+        if "comparisons" in work.cut:
+            break  # out of budget: keep the offset found so far
         cols = [key for key in ref if all(key in d for _, d, _ in dists)]
         totals = [(sum(d[key] for key in cols), -n, abs(dk), dk) for dk, d, n in dists]
         best = min(totals)
         # Plausible offsets: within the noise of the best fit (a Poisson-like spread of the
         # bits that differ), so a flat score gives a wide range rather than a false seam.
         noise = max(1, math.isqrt(best[0] + 1))
-        flat = [dk for t, _, _, dk in totals if t <= best[0] + noise]
-        shifts = (round((min(flat) - best[3]) * tr.step), round((max(flat) - best[3]) * tr.step))
-        c -= round(best[3] * tr.step)
-        walk = _walk(tr, rows, c, work)
+        flat = [x for x in totals if x[0] <= best[0] + noise]
+        # The best core fit leads. Within PICK_US of it and within the noise, the offset whose
+        # runs explain more buckets is as good a fit (at MATCH_BITS a frame can drop an end
+        # bucket); further off, that would be a compromise across a cut or a trim.
+        close = [x for x in flat if abs(x[3] - best[3]) * tr.step <= PICK_US]
+        explained = {x[3]: [y for p in _run_parts(walks[x[3]]) for y in p] for x in close}
+        dk = min(
+            close, key=lambda x: (-len(explained[x[3]]), sum(y.dist for y in explained[x[3]]), x)
+        )[3]
+        lo, hi = min(x[3] for x in flat), max(x[3] for x in flat)
+        shifts = (round((lo - dk) * tr.step), round((hi - dk) * tr.step))
+        c -= round(dk * tr.step)
+        if any(abs(c - x) <= BUCKET_US // 2 for x in done):
+            break  # that region is fitted already
+        grown = _run_parts(walks[dk], NEAR_BITS) if dk else []  # the walk at the new offset
+        if sum(map(len, grown)) <= sum(map(len, parts)):
+            break  # converged, or the stretches did not grow (a flat fit on a quiet scene)
+        parts = grown
+    if refine:
+        # A bucket inside the upload at any plausible offset is compared.
+        walk = _walk(tr, rows, c, work, room=(shifts[1], -shifts[0]))
     runs = [_Run(cam, c, p, shifts, refined=refine) for p in _run_parts(walk)]
     return runs, _run_parts(walk, NEAR_BITS)
 
@@ -678,54 +764,169 @@ def _content(tr: _Track, run: _Run) -> list[tuple[int, int, Span]]:
     return out
 
 
+def _support(xs: list[_Bucket]) -> list[_Bucket]:
+    """Of buckets in time order, those that support a change: one over CHANGED_BITS, or
+    MIN_BUCKETS or more in a row, each over DIFF_BITS and with no frame gap between them,
+    averaging CHANGED_RATE. An outlier counts as CHANGED_BITS in an
+    average, so it cannot carry more than one quiet bucket beside it."""
+    keep = {i for i, x in enumerate(xs) if x.dist > CHANGED_BITS}
+    chains: list[list[int]] = []
+    for i, x in enumerate(xs):
+        if x.dist <= DIFF_BITS:
+            continue  # this bucket shows no change; a window cannot pass over it
+        if chains and chains[-1][-1] == i - 1 and x.u0 - xs[i - 1].u1 <= JOIN_US:
+            chains[-1].append(i)
+        else:
+            chains.append([i])
+    for ch in chains:
+        cum = [0, *accumulate(min(xs[i].dist, CHANGED_BITS) for i in ch)]
+        for a in range(len(ch)):
+            for b in range(a + MIN_BUCKETS, len(ch) + 1):
+                if cum[b] - cum[a] >= CHANGED_RATE * (b - a):
+                    keep.update(ch[a:b])
+    return [xs[i] for i in sorted(keep)]
+
+
+def _differing(
+    tr: _Track, cams: dict, cam: str, c: int, lo: int, hi: int, work: _Work
+) -> list[_Bucket]:
+    """The recorded buckets alignment c puts mostly inside upload [lo, hi) that clearly differ
+    from the upload (_support). A miss near the threshold is not a difference."""
+    walk = _walk(tr, cams[cam], c, work, span=(lo, hi))
+    inside = [x for x in walk if min(x.u1, hi) - max(x.u0, lo) > BUCKET_US // 2]
+    return _support(sorted(inside, key=lambda x: x.u0))
+
+
+def _offsets(run: _Run) -> set[int]:
+    """The run's alignment and its plausible range: the ends and every OFFSET_STEP_US between."""
+    lo, hi = run.c - run.shifts[1], run.c - run.shifts[0]
+    return {run.c, hi, *range(lo, hi, OFFSET_STEP_US)}
+
+
+def _meet(xs: list[tuple[int, int]], ys: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    return [(max(f, g), min(t, u)) for f, t in xs for g, u in ys if min(t, u) > max(f, g)]
+
+
 def _between(
     tr: _Track, cams: dict, a: _Run | None, b: _Run | None, lo: int, hi: int, holes, ok, work
 ) -> list[tuple[int, int, Span]]:
     """Labels for upload [lo, hi), which no anchor explains. Holes (runs that look like
-    recorded footage without proof) are unresolved. Between two anchors on one alignment each
-    row compared there is altered if it clearly differs, unresolved otherwise. Anything else is
-    foreign if the search was complete and it spans MIN_BUCKETS + 1 buckets, else unresolved."""
+    recorded footage without proof) are unresolved. The rest is labelled only where it clearly
+    differs from the recording (_support) at every plausible alignment of the neighbouring
+    anchors (_offsets): between two anchors on one alignment
+    those buckets are altered, elsewhere 3.75 s or more of them are foreign once the search was
+    complete. Everything else is unresolved: a benign copy just over the threshold, a stretch
+    another plausible offset explains, or time the store has no rows for."""
     if hi <= lo:
         return []
+
+    def in_hole(f: int, t: int) -> bool:
+        return any(min(t, z) - max(f, y) > BUCKET_US // 2 for y, z in holes)
+
     marks = [
         (max(f, lo), min(t, hi), Span("unresolved", 0, 0)) for f, t in holes if t > lo and f < hi
     ]
-    same = a is not None and b is not None and a.cam == b.cam and abs(b.c - a.c) <= _tol(tr, a, b)
+    same = a is not None and b is not None and _same(tr, a, b)
+    sides = [r for r in (a, b) if r is not None] if same or ok else []
+    # Where every plausible alignment differs (certain), and where the anchors' own offsets do
+    # (the extent shown, as for matched spans).
+    differs: list[tuple[int, int]] | None = None
+    point: list[tuple[int, int]] | None = None
+    for r in sides:
+        for c in _offsets(r):
+            got = [
+                (max(x.u0, lo), min(x.u1, hi)) for x in _differing(tr, cams, r.cam, c, lo, hi, work)
+            ]
+            differs = got if differs is None else _meet(differs, got)
+            if c == r.c:
+                point = got if point is None else _meet(point, got)
+    differs, point = differs or [], point or []
+    foreign: list[tuple[int, int]] = []
     if same:
-        walk = [x for x in _walk(tr, cams[a.cam], a.c, work) if x.u0 >= lo and x.u1 <= hi]
-        for row in dict.fromkeys(x.row for x in walk):
-            xs = [x for x in walk if x.row == row]
-            d = [x.dist for x in xs]
-            if max(d) > FAR_BITS or (len(d) >= MIN_BUCKETS and sum(d) >= DIFF_BITS * len(d)):
-                tau = row.start_ms * 1000 - a.c
-                f, t = xs[0].u0, xs[-1].u1
-                rec = round((f - tau) / 1e6, 3), round((t - tau) / 1e6, 3)
-                span = Span(
-                    "altered", 0, 0, a.cam, row.seq, *rec, tr.s(tau), None, sum(d), len(d), row
-                )
-                marks.append((f, t, span))
+        # Altered buckets: a's own, where every plausible alignment differs, outside holes.
+        ok_x = [
+            x for x in _differing(tr, cams, a.cam, a.c, lo, hi, work)
+            if not in_hole(x.u0, x.u1)
+            and sum(t - f for f, t in _meet([(x.u0, x.u1)], differs)) > BUCKET_US // 2
+        ]  # fmt: skip
+        groups: list[list[_Bucket]] = []
+        for x in ok_x:
+            if groups and groups[-1][-1].row == x.row and x.u0 - groups[-1][-1].u1 <= JOIN_US:
+                groups[-1].append(x)
+            else:
+                groups.append([x])
+        for xs in groups:
+            row = xs[0].row
+            f, t = max(xs[0].u0, lo), min(xs[-1].u1, hi)
+            tau = row.start_ms * 1000 - a.c
+            rec = round((f - tau) / 1e6, 3), round((t - tau) / 1e6, 3)
+            d = sum(x.dist for x in xs)
+            marks.append((f, t, Span("altered", 0, 0, a.cam, row.seq, *rec, tr.s(tau), None, d,
+                                     len(xs), row)))  # fmt: skip
+    else:
+        # Foreign where 3.75 s of it is certain, shown over the anchors' own extent.
+        need = (MIN_BUCKETS + 1) * BUCKET_US
+        foreign = [
+            (f, t)
+            for f, t in _joined(point)
+            if max((z - y for y, z in _joined(_meet([(f, t)], differs))), default=0) >= need
+        ]
     out, pos = [], lo
     for f, t, span in sorted(marks, key=lambda m: m[0]):
         f = max(f, pos)
         if t <= f:
             continue
-        if f > pos:
-            out.append(_gap(tr, pos, f, ok and not same))
+        out += _gap(tr, pos, f, foreign)
         out.append((f, t, replace(span, upload_from_s=tr.s(f), upload_to_s=tr.s(t))))
         pos = t
+    return out + _gap(tr, pos, hi, foreign)
+
+
+def _joined(ivs: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Intervals merged where they overlap or lie within JOIN_US."""
+    out: list[list[int]] = []
+    for f, t in sorted(ivs):
+        if out and f - out[-1][1] <= JOIN_US:
+            out[-1][1] = max(out[-1][1], t)
+        else:
+            out.append([f, t])
+    return [(f, t) for f, t in out]
+
+
+def _gap(tr: _Track, lo: int, hi: int, foreign: list) -> list[tuple[int, int, Span]]:
+    """Upload [lo, hi): foreign where the foreign intervals cover MIN_BUCKETS + 1 buckets or
+    more of it without a break, unresolved elsewhere."""
+    clipped = ((max(f, lo), min(t, hi)) for f, t in foreign if min(t, hi) > max(f, lo))
+    out, pos = [], lo
+    for f, t in _joined(clipped):
+        if t - f >= (MIN_BUCKETS + 1) * BUCKET_US:
+            if f > pos:
+                out.append((pos, f, Span("unresolved", tr.s(pos), tr.s(f))))
+            out.append((f, t, Span("foreign", tr.s(f), tr.s(t))))
+            pos = t
     if hi > pos:
-        out.append(_gap(tr, pos, hi, ok and not same))
+        out.append((pos, hi, Span("unresolved", tr.s(pos), tr.s(hi))))
     return out
-
-
-def _gap(tr: _Track, lo: int, hi: int, may_be_foreign: bool) -> tuple[int, int, Span]:
-    big = may_be_foreign and hi - lo >= (MIN_BUCKETS + 1) * BUCKET_US
-    return lo, hi, Span("foreign" if big else "unresolved", tr.s(lo), tr.s(hi))
 
 
 def _tol(tr: _Track, a: _Run, b: _Run) -> float:
     """Offset change within the fits' own uncertainty: not a jump."""
     return 2 * tr.step + (a.shifts[1] - a.shifts[0] + b.shifts[1] - b.shifts[0]) / 2
+
+
+def _jumps(tr: _Track, a: _Run, b: _Run) -> tuple[float, float]:
+    """The range of recorded-time jumps (b's alignment minus a's) their plausible ranges allow,
+    each widened by a frame."""
+    return (
+        b.c - b.shifts[1] - (a.c - a.shifts[0]) - 2 * tr.step,
+        b.c - b.shifts[0] - (a.c - a.shifts[1]) + 2 * tr.step,
+    )
+
+
+def _same(tr: _Track, a: _Run, b: _Run) -> bool:
+    """One camera, and plausible alignments that meet: no jump between the two runs."""
+    lo, hi = _jumps(tr, a, b)
+    return a.cam == b.cam and lo <= 0 <= hi
 
 
 def _recording(
@@ -766,9 +967,9 @@ def _junction(tr: _Track, cams: dict, a: _Run, b: _Run) -> tuple[list[Span], lis
     if a.cam != b.cam:
         return [], [f"at {at} the upload switches to another camera"], "edit"
     net, tol = b.c - a.c, _tol(tr, a, b)  # recorded time the upload skips (or repeats)
-    if abs(net) <= tol:
+    if _same(tr, a, b):
         return [], [], ""
-    if abs(net) < BUCKET_US:
+    if max(map(abs, _jumps(tr, a, b))) < BUCKET_US:
         note = f"at {at} the offset shifts {round(net / 1e6, 2)} s: an edit or a speed change"
         return [], [note + " too small to tell apart"], "open"
     if net < 0:
@@ -793,7 +994,13 @@ def _junction(tr: _Track, cams: dict, a: _Run, b: _Run) -> tuple[list[Span], lis
         notes.append(f"at {at} the upload spans a recording gap (nothing recorded)")
     if unknown:
         notes.append(f"at {at} the upload skips time the store has no rows for (unindexed)")
-    return events, notes, "edit" if least * 1e6 > 2 * tr.step else ("open" if unknown else "")
+    if least * 1e6 > 2 * tr.step:
+        return events, notes, "edit"
+    # The alignments do not meet; only a gap in the recording itself explains that.
+    explained = any(e.type == "gap" for e in events) and not any(
+        e.type == "missing" for e in events
+    )
+    return events, notes, "open" if unknown or not explained else ""
 
 
 def match(
@@ -819,24 +1026,28 @@ def match(
         work.walks = MAX_WALKS - MAX_WALKS // 10
     runs, rivals, refined = [], {}, {}
     for cam, c in chosen:
+        if "comparisons" in work.cut:
+            break
         # The shift search runs once per region; nearby seeds are walked as they are.
         fresh = all(abs(c - x) > BUCKET_US // 2 for x in refined.get(cam, ()))
-        got, near = _fit(tr, cams[cam], cam, c, work, fresh)
+        got, near = _fit(tr, cams[cam], cam, c, work, fresh, refined.get(cam, ()))
         if got and fresh:
             refined.setdefault(cam, []).append(got[0].c)
         if near:
             rivals[(cam, got[0].c if got else c)] = near
         runs += got
     taken = _cover(tr, runs, work)
-    if work.cut:
-        notes.append(
-            f"search incomplete ({', '.join(sorted(work.cut))}); narrow the camera or time"
-        )
+
+    def told() -> list[str]:  # every budget cut says why, whenever it tripped
+        why = f"search incomplete ({', '.join(sorted(work.cut))}); narrow the camera or time"
+        return notes + [why] if work.cut else notes
+
     if not taken:
         notes.append(
             f"no {need} s of the upload is within {MATCH_BITS} bits per 10 s of a recorded segment"
         )
-        return Decision(verdict_none if not work.cut else "inconclusive", None, [], checked, notes)
+        verdict = verdict_none if not work.cut else "inconclusive"
+        return Decision(verdict, None, [], checked, told())
     anchors, holes, ambiguous = [], [], []
     for run in taken:
         where = f"upload {tr.s(run.lo)}-{tr.s(run.hi)} s"
@@ -856,9 +1067,9 @@ def match(
             continue
         holes.append((run.lo, run.hi))
     if not anchors and ambiguous:
-        return Decision("ambiguous", None, list(ambiguous[0]), checked, notes)
-    shown, ok = anchors or taken, not work.cut
-    holes = holes if anchors else []
+        return Decision("ambiguous", None, list(ambiguous[0]), checked, told())
+    # Without an anchor nothing is established: every run is a hole, labels are unresolved.
+    shown, ok = anchors, not work.cut
     parts, events, outcome = [], [], set()
     prev, pos = None, tr.start
     for run in shown:
@@ -881,18 +1092,38 @@ def match(
         parts.append((tr.end, tr.full_end, Span("unresolved", tr.s(tr.end), tr.s(tr.full_end))))
     # Parts are cut in µs but reported in ms: one under half a ms would show as zero length.
     spans = [span for _, _, span in parts if span.upload_to_s > span.upload_from_s]
-    main = max(shown, key=lambda r: (r.n, -r.dist, -r.u0))
+    main = max(anchors or taken, key=lambda r: (r.n, -r.dist, -r.u0))
     best = max(main.buckets, key=lambda x: sum(y.row == x.row for y in main.buckets)).row
     found = (best, sum(x.dist for x in main.buckets if x.row == best))
     edited = "edit" in outcome or any(s.type in ("altered", "foreign") for s in spans)
+    # A compared bucket that failed along an anchor's alignment is evidence against a whole-file
+    # match, however short the unresolved stretch over it; an ordinary trim sliver holds none.
+    # One that fits in the upload only at another plausible offset counts if it clearly differs
+    # at each offset where it fits (a little off the truth, a benign bucket differs a little).
+    ran = {(x.row, x.k) for r in anchors for x in r.buckets}
+    failed = []
+    for r in anchors:
+        tried: dict[tuple[Candidate, int], list[_Bucket]] = {}
+        for c in _offsets(r):
+            for x in _walk(tr, cams[r.cam], c, work):
+                if (x.row, x.k) not in ran:
+                    tried.setdefault((x.row, x.k), []).append(x)
+                    if c == r.c and x.u0 >= tr.start and x.u1 <= tr.end:
+                        failed.append((x.u0, x.u1))
+        for xs in tried.values():
+            if min(x.dist for x in xs) > CHANGED_BITS:
+                failed += [(x.u0, x.u1) for x in xs]
+    open_parts = [
+        s
+        for f, t, s in parts
+        if s.type == "unresolved"
+        and (s.upload_to_s - s.upload_from_s >= 1.25 or _meet([(f, t)], failed))
+    ]
     # A cut-off upload is at most inconclusive, even with edit evidence in the examined part.
     if not anchors or work.cut or cut:
-        return Decision("inconclusive", found, [], checked, notes, spans, events)
+        return Decision("inconclusive", found, [], checked, told(), spans, events)
     if edited:
         return Decision("edited", found, [], checked, notes, spans, events)
-    open_parts = [
-        s for s in spans if s.type == "unresolved" and s.upload_to_s - s.upload_from_s >= 1.25
-    ]
     if open_parts or "open" in outcome:
         notes.append("parts of the upload are not verified, so it is not a whole-file match")
         return Decision("inconclusive", found, [], checked, notes, spans, events)
@@ -1063,7 +1294,7 @@ def report(
             "sha256": r.sha256,
             "k2a": r.k2a,
         }
-        if trusts[c][0] == "sealed":
+        if c in trusts and trusts[c][0] == "sealed":  # no span names an unanchored match
             m |= {
                 "batch_no": ev.batch.batch_no,
                 "sealed_at": ev.batch.sealed_at,

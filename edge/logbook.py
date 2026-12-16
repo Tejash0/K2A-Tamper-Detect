@@ -27,6 +27,8 @@ from dataclasses import dataclass
 
 from k2a import record
 
+from .segments import HASH_TAG
+
 log = logging.getLogger("k2a.logbook")
 
 SCHEMA = """
@@ -88,6 +90,10 @@ class WrongDeployment(RuntimeError):
     """This logbook's rows were signed for another camera, chain or contract."""
 
 
+class WrongHash(RuntimeError):
+    """This logbook's rows carry another perceptual hash than this edge writes."""
+
+
 class ClockError(RuntimeError):
     """The wall clock is not trustworthy: it went backwards or jumped while recording."""
 
@@ -126,6 +132,7 @@ class Logbook:
         dep: record.Deployment,
         seal_rows: int,
         mirror: str | None = None,
+        hash_tag: str = HASH_TAG,
     ):
         if not 1 <= seal_rows <= record.MAX_ROWS:
             raise ValueError(f"seal_rows must be 1 to {record.MAX_ROWS}")
@@ -138,6 +145,7 @@ class Logbook:
         self._db.executescript(SCHEMA)
         self._add_backup_columns()
         self._bind(f"{cam.hex()}:{dep.chain_id}:{dep.address.hex()}")
+        self._bind_hash(hash_tag)
         self._mirror_clean = False  # trim the mirror's tail before the next append
         if self.mirror:
             self._sync_mirror()
@@ -149,6 +157,20 @@ class Logbook:
         if stored != identity:
             raise WrongDeployment(
                 f"logbook belongs to {stored}, not {identity}; use a new data_dir"
+            )
+
+    def _bind_hash(self, tag: str) -> None:
+        """A logbook holds one perceptual hash: batches mix no hashes, and the verifier compares
+        like with like. One with rows but no tag predates K2A v3 (hash_v2 "d")."""
+        stored = self._db.execute("SELECT value FROM meta WHERE key = 'hash'").fetchone()
+        if stored is None:
+            rows = self._db.execute("SELECT 1 FROM segments LIMIT 1").fetchone()
+            stored = ("v2d",) if rows else (tag,)
+            self._db.execute("INSERT INTO meta VALUES ('hash', ?)", stored)
+        if stored[0] != tag:
+            raise WrongHash(
+                f"logbook rows use hash {stored[0]}, this edge writes {tag}; start a fresh"
+                " logbook (a new data_dir)"
             )
 
     def _add_backup_columns(self) -> None:

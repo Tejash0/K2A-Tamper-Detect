@@ -27,13 +27,13 @@ import time
 import tomllib
 from dataclasses import dataclass, field
 
-from k2a import hash_v2, record
+from k2a import record
 from k2a.video import VideoError
 
 from .capture import Capture, Closed, LatestFrame
 from .detect import EventTimeline, Motion, Person
 from .logbook import ClockError, Logbook
-from .segments import describe
+from .segments import HASH_TAG, describe
 
 log = logging.getLogger("k2a.edge")
 VERSION = "2.0.0.dev0"
@@ -50,8 +50,10 @@ class RunDone:
 
 def sw_version() -> bytes:
     """bytes32 software tag sealed with every batch; readable when decoded as ASCII."""
-    tag = f"k2a-edge/{VERSION} v2{hash_v2.DEFAULT_VARIANT}".encode()
-    return tag.ljust(32, b"\0")[:32]
+    tag = f"k2a-edge/{VERSION} {HASH_TAG}".encode()
+    if len(tag) > 32:
+        raise ValueError(f"software tag {tag!r} does not fit in bytes32")
+    return tag.ljust(32, b"\0")
 
 
 @dataclass

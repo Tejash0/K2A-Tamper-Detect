@@ -266,9 +266,9 @@ def test_check_holds_the_spans_to_one_partition():
 
 def test_check_holds_photometric_results_to_the_rows():
     exp = expected("darken")
-    assert exp["verdicts"] == ["no_match", "edited", "inconclusive"] and exp["changed"]
-    assert me.check(exp, "no_match", [], []) == []
-    assert me.check(exp, "content_match", [], []) != []  # not an expected verdict
+    assert exp["verdicts"] == ["no_match", "edited", "inconclusive", "content_match"]
+    assert exp["changed"] and me.check(exp, "no_match", [], []) == []
+    assert me.check(exp, "ambiguous", [], []) != []  # not an expected verdict
     six = [span("matched", 10 * i, 10 * i + 10, i + 1, 10 * i) for i in range(6)]
     edited = [*six[:2], span("altered", 20, 30, 3, 20), *six[3:]]
     assert me.check(exp, "edited", edited, []) == []

@@ -47,7 +47,7 @@ from importlib.metadata import version
 import av
 import numpy as np
 
-from k2a import hash_v2, hash_v3
+from k2a import hash_v3
 from server import verify
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -353,8 +353,8 @@ def verifier_settings(prov: dict | None, path: str) -> str:
         return f"MATCH_BITS = {prov['match_bits']}, variant {prov['variant']} (recorded by the run)"
     why = "the run recorded none" if prov is None else "the run's record does not match this file"
     return (
-        f"MATCH_BITS = {verify.MATCH_BITS}, variant {hash_v2.DEFAULT_VARIANT} (server/verify.py"
-        f" and k2a/hash_v2.py at analysis time; {why})"
+        f"MATCH_BITS = {verify.MATCH_BITS}, variant {hash_v3.DEFAULT_VARIANT} (server/verify.py"
+        f" and k2a/hash_v3.py at analysis time; {why})"
     )
 
 
@@ -477,7 +477,9 @@ def provenance_section(path: str, prov: dict | None) -> list[str]:
         f"- Python {prov['python']}; "
         + ", ".join(f"{k} {v}" for k, v in prov["packages"].items())
         + ".",
-        f"- Verifier: MATCH_BITS = {prov['match_bits']}, variant {prov['variant']}.",
+        "- Verifier: not run (--hashes-only)."
+        if prov.get("hashes_only")
+        else f"- Verifier: MATCH_BITS = {prov['match_bits']}, variant {prov['variant']}.",
         "",
         f"Software: {software()}.",
     ]
@@ -1181,14 +1183,16 @@ def study_v3_heldout(path: str, out_dir: str, registration: str, manifest: str) 
     for name in methods:  # one method's pair data at a time
         rows = first if name == methods[0] else _rows(cols, groups[name])
         m = method_data(rows, dark)
-        u = m["neg"][~m["same"]]
+        u, sc = m["neg"][~m["same"]], m["neg"][m["same"]]
         for key, c in cands.items():
             if c["method"] == name:
                 t = c["t"]
                 n_fa = int((m["neg"] <= t).sum())
                 tested[key] = (
                     f"| {key} | `{name}` | {t} | {_pct(rate(m['pos'], t))} | "
-                    f"{_pct(rate(m['pos'][m['pos_dark']], t))} | {int((u <= t).sum())} | "
+                    f"{_pct(rate(m['pos'][m['pos_dark']], t))} | "
+                    f"{int((u <= t).sum())}/{u.size} | {_pct(rate(sc, t))} "
+                    f"({int((sc <= t).sum())}/{sc.size}) | "
                     f"{_pct(rate(m['neg'], t))} ({n_fa}/{m['neg'].size}) | ",
                     heldout_pass(m["neg"], m["same"], t),
                 )
@@ -1196,8 +1200,7 @@ def study_v3_heldout(path: str, out_dir: str, registration: str, manifest: str) 
         cells = [f"{_pct(rate(m['neg'], x))} / {_pct(rate(m['pos'], x))}" for x in HELDOUT_GRID]
         at = "n/a" if t is None else f"{_pct(rate(m['neg'], t))} / {_pct(rate(m['pos'], t))}"
         explore.append(
-            f"| {name} | {_min(u)} | {_min(m['neg'][m['same']])} | {' | '.join(cells)} | "
-            f"{_t(t)} | {at} |"
+            f"| {name} | {_min(u)} | {_min(sc)} | {' | '.join(cells)} | {_t(t)} | {at} |"
         )
     passed = {k: ok for k, (_, ok) in tested.items()}
     lines += [
@@ -1224,16 +1227,16 @@ def study_v3_heldout(path: str, out_dir: str, registration: str, manifest: str) 
         f"{MAX_FAR:.1%}. The first candidate that passes, in the registered order, is the "
         "system's hash.",
         "",
-        "| Candidate | Method | t | TPR | Dark TPR | Unrelated matches | FAR (all negatives) | "
-        "Pass |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Candidate | Method | t | TPR | Dark TPR | Unrelated matches | Same-clip matches | "
+        "FAR (all negatives) | Pass |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for key in ("v3", "dct", "phash"):
         if key in tested:
             row, ok = tested[key]
             lines.append(row + ("**yes**" if ok else "no") + " |")
         else:
-            lines.append(f"| {key} | not registered | - | - | - | - | - | no |")
+            lines.append(f"| {key} | not registered | - | - | - | - | - | - | no |")
     decision = (
         "**SUBSET / INCOMPLETE RUN: no decision.** Why: " + "; ".join(why) + "."
         if why

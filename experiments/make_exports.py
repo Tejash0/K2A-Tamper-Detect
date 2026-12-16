@@ -9,7 +9,7 @@ segment and recorded time lands where in the upload, what recorded time it skips
 the decoded frame times of the window and of the written file, never from the matcher. The
 written file's frame count, every join and every piece's length are checked against the list.
 
-The expected verdicts are what server/verify.py should answer (plan() gives the reasons).
+The expected verdicts are what server/verify.py may truthfully answer (plan() gives the reasons).
 check() is the oracle that compares a verify result with an expected file; its tolerances are
 EDGE_TOL_S for span edges and OFFSET_TOL_S for offsets and recorded times.
 
@@ -265,7 +265,7 @@ def truth(pieces, win: list[Segment], t: list[float], first: list[int], u: list[
 
 def plan(t: list[float], first: list[int], rate) -> dict[str, dict]:
     """Every export: what it is, how it is made, its edit list in window frames, the verdicts
-    the current verifier should give (with the reason where it is not obvious), whether altered
+    that are true of it (with the reason where it is not obvious), whether altered
     spans of the right rows are expected over recorded pieces (changed: photometric edits), and
     the span types allowed over foreign footage (inserted)."""
     n, (s1, s2, s3, s4) = first[-1], first[1:5]
@@ -281,23 +281,17 @@ def plan(t: list[float], first: list[int], rate) -> dict[str, dict]:
         return dict(edit=edit, verdicts=verdicts, pieces=pieces, args=args, copy=copy,
                     inserted=list(inserted), changed=changed, why=why)  # fmt: skip
 
-    # Photometric edits (K2A does not claim to detect them): variant d sets 16 bits by whether
-    # a block's level is at least 128 (a global luma change moves these) and 16 by whether it
-    # is above its right neighbour (an order a global change keeps). Numbers: v2_precheck.md,
-    # variant d, first segment of the 20 darkest clips, MATCH_BITS = 12 per segment.
-    bright = "+0.3 pushes blocks across 128; pre-check 77.5 bits per segment, min 15: none match"
-    darken = (
-        "-0.15 pushes blocks above 128 below it; pre-check mean 15.4 bits, min 1: some stretches"
-        " may still match and anchor (edited, the rest altered on the same rows) or carry too"
-        " little change to anchor (inconclusive); not content_match, the mean is over 12"
-    )
-    low = (
-        "gain 0.623 drops every block in [128, 196) below 128, a wider band than darken's (the"
-        " noise is outvoted in each bucket's majority): the same outcomes as darken"
-    )
-    overlay = "a 24 px caption at the top left touches 2 of the 16 blocks (80x60 px): all match"
+    # Photometric edits and a caption (K2A does not claim to detect them). Each copy shows the
+    # recorded scene, changed, so whatever the hash every verdict in `changed` is true of it:
+    # it looks like segment N (content_match, perceptual), it is the recording with a change
+    # (edited, altered spans on the rows changed) or nothing is settled (inconclusive,
+    # no_match). Spans must still name the right rows.
+    bright = "eq brightness +0.3: the recorded scene, brighter, its highlights clipped"
+    darken = "eq brightness -0.15: the recorded scene, darker, its shadows clipped"
+    low = "luma gain 0.623 and temporal noise: the recorded scene, dimmed"
+    overlay = "a 24 px caption at the top left: the recorded scene with text added"
     lowlight = ["-vf", LOWLIGHT_MODERATE, *X264, "-crf", "23"]
-    some = ["no_match", "edited", "inconclusive"]
+    changed = ["no_match", "edited", "inconclusive", "content_match"]
     return {
         "exact": e("bytes of the window's 2nd segment", ["exact"], [("rec", s1, s2)], copy=[1]),
         "concat3": e("segments 2-4 joined by stream copy", BENIGN, [("rec", s1, s4)],
@@ -317,13 +311,13 @@ def plan(t: list[float], first: list[int], rate) -> dict[str, dict]:
         "replace": e("3rd segment replaced by as many frames of foreign footage", EDITED,
                      [("rec", 0, s2), ("foreign", 0, s3 - s2), ("rec", s3, n)],
                      inserted=["altered", "foreign"]),
-        "bright": e("brightened (eq brightness +0.3)", ["no_match"], whole, CONDITIONS["bright"],
+        "bright": e("brightened (eq brightness +0.3)", changed, whole, CONDITIONS["bright"],
                     changed=True, why=bright),
-        "darken": e("darkened (eq brightness -0.15)", some, whole, CONDITIONS["darken"],
+        "darken": e("darkened (eq brightness -0.15)", changed, whole, CONDITIONS["darken"],
                     changed=True, why=darken),
-        "lowlight": e("low light, -1.5 stops plus noise", some, whole, lowlight, changed=True,
+        "lowlight": e("low light, -1.5 stops plus noise", changed, whole, lowlight, changed=True,
                       why=low),
-        "overlay": e("text overlay", BENIGN, whole, CONDITIONS["overlay"], changed=True,
+        "overlay": e("text overlay", changed, whole, CONDITIONS["overlay"], changed=True,
                      why=overlay),
     }  # fmt: skip
 

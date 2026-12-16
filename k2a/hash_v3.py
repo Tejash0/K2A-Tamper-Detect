@@ -1,5 +1,7 @@
 """K2A-Hash v3 candidates: per-frame 32-bit encodings for the v3 study.
 
+DEFAULT_VARIANT (norm.128.nb.plus) is the system hash: edge rows and the verifier use it.
+
 v2 variant d lost half its bits on dark footage (its "block level >= 128" bit
 is always 0 there), so unrelated dark clips collided. v3 tests four fixes as a
 factorial grid. Every variant still gives exactly 32 bits per frame, so
@@ -49,7 +51,8 @@ from itertools import product
 
 import numpy as np
 
-from k2a.hash_v2 import _RIGHT, _blocks, _pack
+from k2a.hash_v2 import _RIGHT, _blocks, _pack, buckets, digest
+from k2a.video import iter_frames
 
 NORMS = ("raw", "norm")
 REFS = ("128", "mean")
@@ -61,6 +64,9 @@ MOTION = frozenset(v for v, s in _SPEC.items() if s[2] != "nb")
 _TAU = {"mo1": 1, "mo2": 2, "mo4": 4}
 MOTION_LAG_S = 0.5
 _LAG_US = 500_000  # MOTION_LAG_S in integer microseconds, as hash_v2 keeps bucket edges exact
+# The system hash: the first registered candidate to pass the held-out run, at 2 bits per segment
+# (experiments/roc_v3_dev_registration.json, experiments/roc_v3_heldout.md).
+DEFAULT_VARIANT = "norm.128.nb.plus"
 
 _ROW, _COL = np.divmod(np.arange(64), 8)  # row and column of each pixel of a flattened block
 # Flat pixel indices into a row-major 8x8 block; x is main then anti diagonal, as hash_v2.
@@ -162,7 +168,8 @@ def track_bits(
     n = len(grays)
     if len(pts) != n:
         raise ValueError("grays and pts differ in length")
-    lag = reference_index(pts)
+    # Frame order matters only for a motion variant's reference frame.
+    lag = reference_index(pts) if MOTION.intersection(variants) else np.full(n, -1)
     has_ref = lag >= 0
     combos = {(_SPEC[v][0], _SPEC[v][3]) for v in variants if v != "dct"}
     levels = {c: np.empty((n, 16)) for c in combos}
@@ -199,3 +206,26 @@ def track_bits(
             other[has_ref] = np.abs(level[has_ref] - level[lag[has_ref]]) > _TAU[second]
         out[v] = _words(np.stack([first, other], axis=2).reshape(n, 32))
     return out
+
+
+def frame_track(
+    path: str, variant: str = DEFAULT_VARIANT, until: float | None = None
+) -> tuple[list[float], list[int]]:
+    """Decode a file once into (pts, per-frame bits); stop past `until` seconds if given."""
+    pts: list[float] = []
+    grays: list[np.ndarray] = []
+    for t, gray in iter_frames(path):
+        if until is not None and t > until:
+            break
+        pts.append(t)
+        grays.append(gray)
+    return pts, track_bits(grays, pts, (variant,))[variant]
+
+
+def segment_digest(path: str, variant: str = DEFAULT_VARIANT) -> tuple[str, list[int]]:
+    """Digest of a segment file, anchored at its first frame's time (hash_v2's buckets)."""
+    pts, bits = frame_track(path, variant)
+    if not pts:
+        raise ValueError(f"no frames decoded from {path}")
+    words, counts = buckets(pts, bits, pts[0])
+    return digest(words), counts

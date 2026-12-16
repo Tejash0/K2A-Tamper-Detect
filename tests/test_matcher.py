@@ -232,16 +232,18 @@ def test_c4_worse_candidate_never_hides_an_ambiguity():
     rows = [cand(A, 1, u, T0), cand(B, 1, u[:6] + words(rng, 2), T0)]  # 10 s and 7.5 s, 0 bits
     pts, bits = track((u, 0, 10))
     assert run(pts, bits, rows).verdict == "ambiguous"
-    worse = [w ^ (1 << rng.randrange(32)) for w in u[:7]] + u[7:]  # a 7-bit 10 s hit
+    m = verify.MATCH_BITS
+    worse = [w ^ (1 << rng.randrange(32)) for w in u[:m]] + u[m:]  # a 10 s hit at the threshold
     assert run(pts, bits, rows + [cand(C, 1, worse, T0)]).verdict == "ambiguous"
 
 
 def test_c4_runner_up_just_over_threshold_still_ambiguous():
     rng = random.Random(8)
     u = words(rng)
-    twelve = [w ^ (1 << 3) ^ ((1 << 9) if i < 4 else 0) for i, w in enumerate(u)]  # 12 bits
-    thirteen = [w ^ (1 << 5) ^ ((1 << 11) if i < 5 else 0) for i, w in enumerate(u)]  # 13
-    d = run(*track((u, 0, 10)), [cand(A, 1, twelve, T0), cand(B, 1, thirteen, T0)])
+    m = verify.MATCH_BITS
+    at = [w ^ (1 << 3) if i < m else w for i, w in enumerate(u)]  # MATCH_BITS bits
+    over = [w ^ (1 << 5) if i <= m else w for i, w in enumerate(u)]  # one more
+    d = run(*track((u, 0, 10)), [cand(A, 1, at, T0), cand(B, 1, over, T0)])
     assert d.verdict == "ambiguous" and {c.camera for c, _ in d.alternatives} == {A, B}
 
 
@@ -281,18 +283,22 @@ def test_a8_rival_is_scored_on_the_same_overlap():
     def bucket(k, dist, start):
         return verify._Bucket(row, k, start + k * us, start + (k + 1) * us, dist, 0, 0)
 
-    mine = verify._Run(A, 0, [bucket(k, d, 0) for k, d in enumerate([2, 2, 1, 1, 2, 2, 1, 1])])
+    # MATCH_BITS in all, none of it on [5, 10) s: a rival there is held to AMBIGUOUS_BITS per 8
+    # buckets, not to this run's own rate plus AMBIGUOUS_BITS.
+    m, amb = verify.MATCH_BITS, verify.AMBIGUOUS_BITS
+    mine = verify._Run(A, 0, [bucket(k, d, 0) for k, d in enumerate([1] * m + [0] * (8 - m))])
     tr, work = verify._Track([i / 10 for i in range(200)], [0] * 200), verify._Work()
-    other = [bucket(k, d, 4 * us) for k, d in enumerate([6, 6, 0, 0])]  # [5, 10) s
-    assert verify._rival(tr, mine, {(B, 0): [other]}, work) is None  # 12 bits vs 6 there
-    close = [bucket(k, d, 4 * us) for k, d in enumerate([1, 1, 2, 1])]
+    other = [bucket(k, d, 4 * us) for k, d in enumerate([amb // 2 + 1, 0, 0, 0])]  # [5, 10) s
+    assert verify._rival(tr, mine, {(B, 0): [other]}, work) is None
+    close = [bucket(k, d, 4 * us) for k, d in enumerate([amb // 2, 0, 0, 0])]
     assert verify._rival(tr, mine, {(B, 0): [close]}, work) is not None
 
 
 def test_a8_continuation_with_an_equal_other_camera_is_not_a_jump():
     rng = random.Random(18)
     w1, w2 = words(rng), words(rng)
-    near2 = [w ^ (1 << 7) for w in w2[:5]] + w2[5:]  # seq 2 at 5 bits
+    m = verify.MATCH_BITS
+    near2 = [w ^ (1 << 7) for w in w2[:m]] + w2[m:]  # seq 2 at the threshold
     rows = [cand(A, 1, w1, T0), cand(A, 2, near2, T0 + 10_000), cand(B, 99, w2, T0)]
     d = run(*track((w1, 0, 10), (w2, 0, 10)), rows)
     assert d.verdict in ("content_match", "ambiguous", "inconclusive"), d
@@ -310,6 +316,20 @@ def test_c5_cut_inside_a_bucket_is_missing_footage():
     assert d.verdict == "edited" and ("missing", 1) in events(d)
     lo, hi = skipped(d)
     assert lo - FLAT <= 3 <= hi + FLAT
+
+
+def test_tail_just_over_the_threshold_is_unresolved_never_foreign():
+    """A benign copy whose last segment misses the threshold (1 bit in 5 buckets, as a dev
+    half-size copy did) is inconclusive, not edited; a tail that clearly differs from the
+    recording along the anchor's alignment is foreign."""
+    rng = random.Random(43)
+    w1, w2 = words(rng), words(rng)
+    rows = [cand(A, 1, w1, T0), cand(A, 2, w2, T0 + 10_000)]
+    noisy = [w ^ (1 << 9) if k < 5 else w for k, w in enumerate(w2)]
+    d = run(*track((w1, 0, 10), (noisy, 0, 10)), rows)
+    assert d.verdict == "inconclusive" and kinds(d) == [("matched", 1), ("unresolved", None)]
+    d = run(*track((w1, 0, 10), (words(rng), 0, 10)), rows)
+    assert d.verdict == "edited" and kinds(d) == [("matched", 1), ("foreign", None)]
 
 
 def test_c5_short_replacement_is_missing_plus_unresolved():
@@ -366,12 +386,15 @@ def test_a6_intact_short_segment_is_matched():
 # --- C6: Hamming-near seeding --------------------------------------------------------------
 
 
-def test_c6_one_bit_off_in_every_bucket_still_matches():
+def test_c6_one_bit_off_in_every_bucket_still_seeds():
+    """No bucket word is exact, so only seeding within one bit finds the alignment (8 bits is
+    over MATCH_BITS, so only the seed is checked, not a match)."""
     rng = random.Random(12)
     u = words(rng)
     row = cand(A, 1, [w ^ (1 << (i * 3)) for i, w in enumerate(u)], T0)
-    d = run(*track((u, 0, 10)), [row])
-    assert d.verdict == "content_match" and [s.distance for s in d.spans if s.seq] == [8]
+    tr = verify._Track(*track((u, 0, 10)))
+    _, chosen, _ = verify._seed(tr, [row], verify._Work())
+    assert any(cam == A and abs(c - T0 * 1000) < verify.BUCKET_US // 2 for cam, c in chosen)
 
 
 # --- C7 / round 2 #8: budgets end in an explicit incomplete note, bounded ------------------
@@ -609,3 +632,220 @@ def test_row_missing_its_first_half_second_is_partial():
     (s2,) = [s for s in d.spans if s.seq == 2]
     # Bucket-constant synthetic words hide a shift inside a bucket, so only the label is asserted.
     assert s2.type == "partial", s2
+
+
+# --- review round 2 on the v3 switch -------------------------------------------
+
+
+def _rows(*cands) -> verify._Rows:
+    rs = sorted(cands, key=lambda c: c.start_ms)
+    return verify._Rows(rs, [c.start_ms for c in rs], max(c.duration_ms for c in rs))
+
+
+def test_pick_leads_with_the_core_fit_not_the_buckets_explained():
+    """A5B / C1: of the offsets that fit about as well, the one explaining one more
+    end bucket was 11 frames off a trim. One bucket's majority is a frame wide, so only offsets
+    at or before the truth keep it: the core fit must win."""
+    rng = random.Random(61)
+    w1, w2 = words(rng), [w & ~1 for w in words(rng)]  # bit 0 clear around bucket 3
+    pts, bits = track((w1, 0.5, 10), (w2, 0, 10), fps=20)
+    pts, bits = pts[:-2], bits[:-2]  # the upload ends 2 frames before the recording does
+    for i, t in enumerate(pts):  # bucket 3 of row 2: bit 0 in the first 13 of its 25 frames
+        k, f = divmod(round((t - 9.5) * 20), 25)
+        if k == 3:
+            bits[i] = (bits[i] & ~1) | (f < 13)
+    rows = [cand(A, 1, w1, T0), cand(A, 2, [w | (k == 3) for k, w in enumerate(w2)], T0 + 10_000)]
+    d = run(pts, bits, rows)
+    first = next(s for s in d.spans if s.seq == 1)
+    assert first.offset_s == pytest.approx(-0.5, abs=0.05) and first.type == "partial", d
+
+
+def test_altered_needs_the_difference_at_every_plausible_offset():
+    """C1: a run's point offset can sit half a bucket from the truth inside its range; a
+    row compared there alone looked altered (108 bits) although at the true offset it is a
+    benign copy just over the threshold."""
+    rng = random.Random(62)
+    w1, w2, w3 = words(rng), words(rng), words(rng)
+    rows = _rows(cand(A, 1, w1, T0), cand(A, 2, w2, T0 + 10_000), cand(A, 3, w3, T0 + 20_000))
+    noisy = [w ^ (1 << 4) if k < 5 else w for k, w in enumerate(w2)]  # 5 bits at the truth
+    tr = verify._Track(*track((w1, 0, 10), (noisy, 0, 10), (w3, 0, 10), fps=20))
+    c = T0 * 1000 - 700_000  # 0.7 s late: every bucket of row 2 compares with its neighbour
+    a = verify._Run(A, c, [], (-800_000, 0))  # plausible alignments c to c + 0.8 s: the truth too
+    b = verify._Run(A, c, [], (-800_000, 0))
+    labels = verify._between(tr, {A: rows}, a, b, 10_000_000, 20_000_000, [], True, verify._Work())
+    assert [s.type for _, _, s in labels] == ["unresolved"], labels
+
+
+def test_an_inserted_second_and_a_half_is_a_jump():
+    """C2: 1.5 s inserted between rows; the fits' point offsets differed by only 1.14 s
+    (each at the edge of its flat range), so it read as too small to tell. The offset ranges
+    themselves do not overlap: footage the recording does not have."""
+    rng = random.Random(52)
+    w1, w2, w3 = words(rng), words(rng), words(rng)
+    rows = [cand(A, 1, w1, T0), cand(A, 2, w2, T0 + 10_000), cand(A, 3, w3, T0 + 20_000)]
+    ins = [w1[7] ^ 0x1FFFF, w2[0] ^ (0x1FFFF << 15)]
+    d = run(*track((w1, 0, 10), (ins, 0, 1.5), (w2, 0, 10), (w3, 0, 10)), rows)
+    assert d.verdict == "edited" and any("not in the recording" in n for n in d.notes), d
+
+
+def test_a_short_unresolved_stretch_that_failed_blocks_a_whole_file_match():
+    """C2 and A2: 9.5 s of another time sharing seven bucket words with the row, the
+    first 3 (or 6) bits off: an offset that kept the first bucket out of the comparison left
+    the disagreement in a short unresolved prefix and the upload was content_match. A compared
+    bucket that failed is evidence against, however short the stretch shown over it."""
+    rng = random.Random(53)
+    w = words(rng)
+    for flips in (0b111, 0b111111):
+        d = run(*track(([w[0] ^ flips] + w[1:], 0, 9.5), fps=30), [cand(A, 1, w, T0)])
+        assert d.verdict in ("inconclusive", "no_match"), d
+    # A last bucket the fitted offset pushes out of the upload, though it fits at another one.
+    other = track((w[:-1] + [w[-1] ^ 0xFFFFFFFF], 0, 10), fps=25)
+    assert run(*other, [cand(A, 1, w, T0)]).verdict == "inconclusive"
+    trim = run(*track((w, 0.5, 10)), [cand(A, 1, w, T0)])  # an ordinary trim sliver is fine
+    assert trim.verdict == "content_match", trim
+
+
+def test_a_last_bucket_one_frame_short_is_compared():
+    """A round 2: 9.967 s of a 10 s row, its last bucket 15 bits off, was content_match."""
+    w = words(random.Random(71))
+    pts, bits = track((w[:-1] + [w[-1] ^ 0x7FFF], 0, 10), fps=30)
+    assert run(pts[:-1], bits[:-1], [cand(A, 1, w, T0)]).verdict == "inconclusive"
+
+
+def test_altered_tries_offsets_inside_the_plausible_range():
+    """A round 2: the truth 0.25 s inside a +-0.4 s range; its ends and middle all miss it."""
+    rng = random.Random(72)
+    fine = [rng.getrandbits(32) for _ in range(300)]  # 10 fps, every frame new
+    pts = [i / 10 for i in range(300)]
+    rows = [
+        cand(A, i + 1, hash_v2.buckets(pts[:100], fine[100 * i : 100 * i + 100], 0.0)[0],
+             T0 + 10_000 * i)
+        for i in range(3)
+    ]  # fmt: skip
+    tr = verify._Track(pts, fine)
+    a = verify._Run(A, T0 * 1000 + 250_000, [], (-400_000, 400_000))
+    labels = verify._between(tr, {A: _rows(*rows)}, a, a, 10_000_000, 20_000_000, [], True,
+                             verify._Work())  # fmt: skip
+    assert {s.type for _, _, s in labels} == {"unresolved"}, labels
+
+
+def test_a_spike_does_not_lift_its_neighbours():
+    """A round 2: [20, 4, 4] averaged over CHANGED_RATE and became 3.75 s of foreign."""
+    row = cand(A, 1, words(random.Random(73)), T0)
+    us = verify.BUCKET_US
+    xs = [verify._Bucket(row, k, k * us, (k + 1) * us, d, 0, 0) for k, d in enumerate((20, 4, 4))]
+    assert len(verify._support(xs)) <= verify.MIN_BUCKETS  # foreign needs one more
+
+
+def test_alignments_that_do_not_meet_are_never_a_whole_file_match():
+    """A round 2: a half-second cut between two flat fits was "missing" yet content_match."""
+    rng = random.Random(74)
+    rows = [cand(A, i + 1, words(rng), T0 + 10_000 * i) for i in range(2)]
+    tr = verify._Track(*track((words(rng), 0, 10), (words(rng), 0, 9.5), fps=30))
+    us = verify.BUCKET_US
+    end = [verify._Bucket(rows[0], 7, 7 * us, 8 * us, 0, 0, 0)]
+    start = [verify._Bucket(rows[1], 0, 8 * us, 9 * us, 0, 0, 0)]
+    a = verify._Run(A, T0 * 1000, end, (-100_000, 600_000))
+    b = verify._Run(A, T0 * 1000 + 500_000, start, (-600_000, 100_000))
+    assert verify._junction(tr, {A: _rows(*rows)}, a, b)[2] == "open"
+
+
+def test_one_outlier_bucket_does_not_label_a_whole_row():
+    """C5: [over CHANGED_BITS, 1, 1, ...] labelled all 10 s foreign, or altered between
+    anchors. Only the buckets that support a change are; foreign needs 3.75 s of them."""
+    rng = random.Random(55)
+    w1, w2, w3 = words(rng), words(rng), words(rng)
+    rows = [cand(A, 1, w1, T0), cand(A, 2, w2, T0 + 10_000), cand(A, 3, w3, T0 + 20_000)]
+    out = (1 << (verify.CHANGED_BITS + 1)) - 1
+    tail = [w2[0] ^ out] + [w ^ (1 << 30) for w in w2[1:]]
+    d = run(*track((w1, 0, 10), (tail, 0, 10)), rows)
+    assert ("foreign", None) not in kinds(d) and d.verdict == "inconclusive", d
+    tr = verify._Track(*track((w1, 0, 10), (tail, 0, 10), (w3, 0, 10)))
+    a = verify._Run(A, T0 * 1000, [], (0, 0))  # between anchors pinned to the truth
+    labels = verify._between(tr, {A: _rows(*rows)}, a, a, 10_000_000, 20_000_000, [], True,
+                             verify._Work())  # fmt: skip
+    spans = [s for _, _, s in labels]
+    assert [(s.type, s.upload_from_s, s.upload_to_s) for s in spans] == [
+        ("altered", 10.0, 11.25), ("unresolved", 11.25, 20.0)
+    ]  # fmt: skip
+    alt = spans[0]
+    assert (alt.distance, alt.buckets, alt.record_from_s) == (verify.CHANGED_BITS + 1, 1, 0.0)
+
+
+def test_altered_leaves_holes_unresolved_and_states_what_it_covers():
+    """A7: a hole (a run without proof) inside a row that otherwise clearly differs kept its
+    unresolved label only by luck of order, and the altered span kept the whole row's record
+    times, distance and bucket count after it was clipped."""
+    rng = random.Random(63)
+    w1, w2, w3 = words(rng), words(rng), words(rng)
+    rows = _rows(cand(A, 1, w1, T0), cand(A, 2, w2, T0 + 10_000), cand(A, 3, w3, T0 + 20_000))
+    tr = verify._Track(*track((w1, 0, 10), (w2[:2] + words(rng, 6), 0, 10), (w3, 0, 10)))
+    a = verify._Run(A, T0 * 1000, [], (0, 0))
+    hole = (10_000_000, 12_500_000)  # row 2's first 2 buckets match, without proof
+    labels = verify._between(tr, {A: rows}, a, a, 10_000_000, 20_000_000, [hole], True,
+                             verify._Work())  # fmt: skip
+    spans = [s for _, _, s in labels]
+    assert [(s.type, s.upload_from_s, s.upload_to_s) for s in spans] == [
+        ("unresolved", 10.0, 12.5), ("altered", 12.5, 20.0)
+    ]  # fmt: skip
+    alt = spans[1]
+    assert (alt.record_from_s, alt.record_to_s, alt.buckets) == (2.5, 10.0, 6), alt
+
+
+def test_a_gap_bounded_inside_buckets_keeps_its_straddling_evidence():
+    """A4: gap bounds inside a bucket dropped the buckets straddling them, so a 4.8 s
+    replacement kept too little evidence for foreign. A bucket mostly inside the gap counts,
+    clipped to it."""
+    rng = random.Random(64)
+    w1, w2 = words(rng), words(rng)
+    rows = _rows(cand(A, 1, w1, T0), cand(A, 2, w2, T0 + 10_000))
+    tr = verify._Track(*track((w1, 0, 10), (words(rng, 8), 0, 10)))
+    a = verify._Run(A, T0 * 1000, [], (0, 0))
+    labels = verify._between(tr, {A: rows}, a, None, 10_200_000, 15_000_000, [], True,
+                             verify._Work())  # fmt: skip
+    assert [(s.type, s.upload_from_s, s.upload_to_s) for _, _, s in labels] == [
+        ("foreign", 10.2, 15.0)
+    ], labels
+
+
+def test_every_budget_cut_says_why():
+    """C6: with the comparison cap tripped during labelling, the upload came back
+    inconclusive with no note. Whatever the cap, a result that differs from the uncapped one
+    says the search was incomplete."""
+    rng = random.Random(43)
+    w1, w2, w3 = words(rng), words(rng), words(rng)
+    rows = [cand(A, 1, w1, T0), cand(A, 2, w2, T0 + 10_000), cand(A, 3, w3, T0 + 20_000)]
+    pts, bits = track((w1, 0, 10), (words(rng), 0, 10), (w3, 0, 10))  # row 2 replaced
+    full = run(pts, bits, rows)
+    assert full.verdict == "edited"
+    for cap in range(400):
+        verify.MAX_WALKS, old = cap, verify.MAX_WALKS
+        try:
+            d = run(pts, bits, rows)
+        finally:
+            verify.MAX_WALKS = old
+        if (d.verdict, d.spans) != (full.verdict, full.spans):
+            assert d.verdict == "inconclusive", (cap, d)
+            assert any("search incomplete" in n for n in d.notes), (cap, d)
+
+
+def test_a_lossless_trim_of_narrow_majorities_is_found():
+    """C4: bucket majorities one frame wide (each bit set in exactly half of a bucket's
+    frames). With the first frame cut, only an offset that puts the recorded frames on the
+    upload's fits, and every seed sat a frame or two off: no_match."""
+    rng = random.Random(72)
+    fps, n = 30, 600
+    pat = {(k, b): rng.randrange(4) for k in range(16) for b in range(32)}
+
+    def word(i: int) -> int:
+        k = int(i / fps // hash_v2.BUCKET_S)
+        lo, hi = -(-k * 1.25 * fps // 1), -(-(k + 1) * 1.25 * fps // 1)
+        j, half = i - lo, (hi - lo) / 2
+        return sum(1 << b for b in range(32) if (p := pat[k, b]) == 1 or (p == 2 and j < half)
+                   or (p == 3 and j >= half))  # fmt: skip
+
+    bits = [word(i) for i in range(n)]
+    rec = [hash_v2.buckets([i / fps for i in range(n)], bits, 10.0 * k)[0] for k in range(2)]
+    rows = [cand(A, 1, rec[0], T0), cand(A, 2, rec[1], T0 + 10_000)]
+    d = run([i / fps for i in range(n - 1)], bits[1:], rows)
+    assert d.verdict == "content_match", d

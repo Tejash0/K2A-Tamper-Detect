@@ -6,7 +6,7 @@ import pytest
 from edge_helpers import CAM, DEP, KEY, add, logbook
 
 from edge.backup import Backup, ServerError
-from edge.logbook import SCHEMA, ClockError, WrongDeployment
+from edge.logbook import SCHEMA, ClockError, Logbook, WrongDeployment, WrongHash
 from k2a import record
 
 
@@ -74,6 +74,23 @@ def test_logbook_refuses_another_deployment(tmp_path):
     logbook(tmp_path).close()
     with pytest.raises(WrongDeployment):
         logbook(tmp_path, dep=record.Deployment.of(1, "0x" + "22" * 20))
+
+
+def test_logbook_holds_one_hash(tmp_path):
+    """Review fix: batches never mix hashes. A logbook keeps the tag it was started with; one
+    with rows but no tag predates K2A v3 (v2d), and either is refused by an edge that writes
+    another hash."""
+    lb = logbook(tmp_path)
+    add(lb, 0)
+    lb.close()
+    logbook(tmp_path).close()  # the same hash reopens
+    args = (str(tmp_path / "lb.sqlite3"), CAM, KEY, DEP, 3)
+    with pytest.raises(WrongHash, match="use hash v3np, this edge writes v9xx; start a fresh"):
+        Logbook(*args, hash_tag="v9xx")
+    with sqlite3.connect(tmp_path / "lb.sqlite3") as db:
+        db.execute("DELETE FROM meta WHERE key = 'hash'")  # as a logbook from before v3
+    with pytest.raises(WrongHash, match="use hash v2d"):
+        Logbook(*args)
 
 
 def test_prunable_only_sealed_and_unflagged(tmp_path):

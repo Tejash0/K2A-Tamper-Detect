@@ -137,6 +137,6 @@ Grid code = `<norm>.<ref>.<second>.<pattern>` (k2a/hash_v3.py). Per factor and l
 - Inputs: 60 clips and 0 fixture clips (path and sha256 of each in `results_v3_dev_provenance.json`); experiments/results.csv sha256 `ff1dd2eaa9ec926ac9c1429f9cc192b974a185a0da2a9a44c6dd007270cddc37`; uv.lock sha256 `2237e2e8b27bca8a26b3297ad1a52c04b78d3ab007f5d356fb0a5f122569950f`.
 - Builds: ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers (the whole `ffmpeg -version` output is in the record); libx264 `x264 - core 165 r3222 b35605a`; overlay font `/usr/share/fonts/TTF/DejaVuSans.ttf` (sha256 `6038a160b491e121c1f12c7bccb4a9c8730296e3adc1086a059404ed84b7451c`); PyAV's FFmpeg libavcodec 63.24.100, libavdevice 63.5.100, libavfilter 12.8.100, libavformat 63.16.100, libavutil 61.19.100, libswresample 7.6.100, libswscale 10.5.100.
 - Python 3.13.12 (main, Feb  3 2026, 22:52:12) [Clang 21.1.4 ]; av 19.1.0, imagehash 4.3.2, numpy 2.5.5, opencv-python-headless 5.1.0.95, pillow 13.0.0, scipy 1.18.1.
-- Verifier: MATCH_BITS = 12, variant d.
+- Verifier: not run (--hashes-only).
 
 Software: Python 3.13.12, numpy 2.5.5, av 19.1.0, opencv-python-headless 5.1.0.95, imagehash 4.3.2, ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers (at analysis time).
