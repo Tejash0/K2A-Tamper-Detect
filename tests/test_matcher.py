@@ -144,6 +144,20 @@ def test_c2_replaced_row_gets_no_trust(tmp_path, monkeypatch, field):
     store.close()
 
 
+def test_backup_copies_do_not_use_up_the_row_budget(monkeypatch):
+    """Review fix: an archive in which every sealed row is also backed up reached the row budget
+    at half its size, and rows not sealed yet, read last, were never compared."""
+    monkeypatch.setattr(verify, "MAX_ROWS", 5)
+    rng = random.Random(8)
+    ws = [words(rng) for _ in range(5)]
+    rows = [cand(A, i + 1, w, T0 + 10_000 * i) for i, w in enumerate(ws)]
+    copies = [r._replace(source="backup") for r in rows]
+    d = run(*track((ws[4], 0, 10)), rows[:4] + copies)  # row 5 is not sealed yet
+    assert (d.verdict, d.checked) == ("content_match", 5)
+    more = cand(A, 6, words(rng), T0 + 50_000)
+    assert any("incomplete" in n for n in run(*track((ws[4], 0, 10)), [*rows, more]).notes)
+
+
 # --- C3 / round 2 #1 and #3: one partition of the whole upload -----------------------------
 
 

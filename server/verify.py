@@ -76,7 +76,7 @@ DECODE_S = 60.0  # wall-clock decode budget per upload; the rest is reported unr
 # on the 60 dev clips only (see _conclusive); no held-out same-camera check yet.
 # shortcut: DECODE_S is wall-clock and checked between frames, so a loaded server examines less
 # (reported as unresolved); a pixel budget would make it deterministic.
-MAX_ROWS = 100_000  # candidate rows read per upload (about 11 camera-days)
+MAX_ROWS = 100_000  # different candidate rows per upload (about 11 camera-days)
 # shortcut: a candidate does not carry its batch's hash tag (sw_version), so rows of another hash
 # (v2d before K2A v3) would be compared as v3 and miss; the edge refuses a mixed logbook. Join the
 # tag in store.candidates if an archive ever holds both.
@@ -581,12 +581,12 @@ def _seed(tr: _Track, rows: Iterable[Candidate], work: _Work) -> tuple[dict, lis
     hits: dict[int, list[tuple[Candidate, int]]] = {}
     checked = 0
     for c in rows:
+        if (c.camera, c.seq) in seen:
+            continue  # chain rows come first; the backup copy of a row adds nothing
         if checked == MAX_ROWS:
             work.cut.add("candidate rows")
             break
         checked += 1
-        if (c.camera, c.seq) in seen:
-            continue  # chain rows come first; the backup copy of a row adds nothing
         seen.add((c.camera, c.seq))
         cams.setdefault(c.camera, []).append(c)
         for b, w in enumerate(hash_v2.words_of(c.k2a)[: _usable(c)]):
