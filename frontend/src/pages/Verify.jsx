@@ -1,23 +1,24 @@
 import { useState } from 'react'
 import { getJSON, short, fmtMs, fmtS } from '../api'
 
+// The server's first note says what a perceptual result is and is not; these do not repeat it.
 const VERDICT = {
   exact: ['Exact match', 'The file is byte-for-byte a recorded segment: the only result that proves where it came from.'],
   content_match: [
     'Looks like recorded footage',
-    'Perceptual similarity, not proof of origin: every comparable part of the file looks like one continuous stretch of one camera\'s recording (for example, a re-encode or a trimmed copy).',
+    'Every comparable part of the file looks like one continuous stretch of one camera\'s recording (for example, a re-encode or a trimmed copy).',
   ],
   edited: [
     'Looks like edited recorded footage',
-    'Perceptual similarity, not proof of origin: parts look like recorded footage, but recorded footage is skipped, or parts look like nothing recorded or differ from it. See the spans below.',
+    'Parts look like recorded footage, but recorded footage is skipped, or parts look like nothing recorded or differ from it. See the spans below.',
   ],
   ambiguous: [
     'Fits more than one recorded moment',
-    'Perceptual similarity only: recorded footage from different moments looks about as close, as in a still scene. Narrow it with a camera or time range.',
+    'Recorded footage from different moments looks about as close, as in a still scene. Narrow it with a camera or time range.',
   ],
   inconclusive: [
     'Similar, not settled',
-    'Perceptual similarity only, and not even that is settled: too little change over time, parts not verified, or a search that hit its limit. See the notes.',
+    'Not even the similarity is settled: too little change over time, parts not verified, or a search that hit its limit. See the notes.',
   ],
   no_match: ['No similar footage', 'Nothing recorded looks close enough to this file.'],
 }
@@ -191,6 +192,8 @@ export default function Verify() {
   )
 }
 
+const bits = (n) => (n === 1 ? '1 bit' : `${n ?? '-'} bits`)
+
 function Result({ r }) {
   const [title, explain] = VERDICT[r.verdict] ?? [r.verdict, '']
   const [trust, trustCls] = TRUST[r.trust] ?? [r.trust, '']
@@ -228,7 +231,7 @@ function Result({ r }) {
               <span className="font-mono">{short(m.camera)}</span> #{m.seq} ({m.source})
             </dd>
             <dt className="text-slate-500">Hash distance</dt>
-            <dd>{m.distance ?? '-'} bits</dd>
+            <dd>{bits(m.distance)}</dd>
             <dt className="text-slate-500">Recorded</dt>
             <dd>
               {fmtMs(m.start_ms)} to {fmtMs(m.end_ms)}
@@ -274,7 +277,7 @@ function Result({ r }) {
                   <td className="pr-4">
                     {s.offset_range_s ? `${s.offset_range_s[0]} to ${s.offset_range_s[1]}` : '-'}
                   </td>
-                  <td className="pr-4">{s.distance != null ? `${s.distance} bits / ${s.buckets ?? '-'} buckets` : '-'}</td>
+                  <td className="pr-4">{s.distance != null ? `${bits(s.distance)} / ${s.buckets ?? '-'} ${s.buckets === 1 ? 'bucket' : 'buckets'}` : '-'}</td>
                   <td>{s.seq != null ? (TRUST[s.trust]?.[0] ?? s.trust) : '-'}</td>
                 </tr>
               ))}
@@ -314,7 +317,7 @@ function Result({ r }) {
           <ul>
             {r.alternatives.map((a) => (
               <li key={`${a.camera}-${a.seq}-${a.source}`}>
-                <span className="font-mono">{short(a.camera)}</span> #{a.seq}: {a.distance ?? '-'} bits ({a.source})
+                <span className="font-mono">{short(a.camera)}</span> #{a.seq}: {bits(a.distance)} ({a.source})
               </li>
             ))}
           </ul>
