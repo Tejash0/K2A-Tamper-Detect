@@ -129,7 +129,7 @@ Limits (the match threshold is measured on held-out clips; the span margins and 
 - Offsets are only about as precise as `offset_range_s`, which widens wherever the fit is flat. On the development exports 1,343 of 1,379 `matched` and `partial` spans are within 0.1 s of the true offset; 33 are up to 0.5 s off, 3 name footage the export does not hold, and for 20 the truth lies outside the stated range. Offset shifts that every plausible offset puts under 1.25 s (a short edit, or playback a few per cent slower or faster) are reported as unresolved, not as cuts or repeats; skipped footage is given as bounds.
 - The brightness note compares recorded times with each other. If the true moment was never recorded and the light repeats exactly (a blinking sign, a looping screen), the likely time named can be wrong. It never makes a camera switch count as an edit.
 - One archive holds one perceptual hash: rows carry no hash version of their own (their batch's `sw_version` does), so rows recorded before K2A v3 (`v2d`) would be compared as v3 and miss. The edge refuses to append to a logbook of another hash.
-- Only the first 10 minutes of an upload are compared, decoding stops after 60 s of work, at most 100,000 candidate rows are read, and comparisons, alignments and votes are capped; any cap that could hide similar footage makes the result `inconclusive` (or leaves it `ambiguous`) with a "search incomplete" note.
+- Only the first 10 minutes of an upload are compared, decoding stops after 60 s of work, at most 100,000 different candidate rows are read, and comparisons, alignments and votes are capped; any cap that could hide similar footage makes the result `inconclusive` (or leaves it `ambiguous`) with a "search incomplete" note.
 
 ## Tests
 

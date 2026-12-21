@@ -180,22 +180,45 @@ def test_the_store_hands_each_row_its_own_note(tmp_path):
     is matched by its hash alone."""
     want = [r._replace(k2a=hash_v2.digest(STILL)) for r in still_rows(12, speed=5)]
     rs = [record.Row(r.seq, r.start_ms, r.duration_ms, 0, r.sha256, r.k2a) for r in want]
+    ns = [r.note for r in want]
     at = np.arange(200, 800) / 10
     for backed_up in (True, False):
         store = Store(str(tmp_path / f"{backed_up}.sqlite3"))
         register(store, A)
-        sig = sign_batch(A, 1, rs)
+        sig = sign_batch(A, 1, rs, ns=ns)
         seal(store, A, 1, rs, sig, block=2)
+        store.put_camera_key(A, PUB)
+        root = "0x" + root_of(A, rs).hex()
         if backed_up:
-            root = "0x" + root_of(A, rs).hex()
-            store.put_backup_batch(A, 1, root, sig, rs, [r.note for r in want], row_sigs(A, rs))
+            store.put_backup_batch(A, 1, root, sig, rs, ns, row_sigs(A, rs, ns=ns))
         got = list(store.candidates(None, None, None))
         chain = [r for r in got if r.source == "chain"]
         assert chain == (want if backed_up else [r._replace(note=None) for r in want])
         assert store.by_sha(want[3].sha256)[0] == chain[3]
-        assert all(store.evidence(r).note == r.note for r in got)
+        for r in got:
+            ev = store.evidence(r)
+            assert ev.note == r.note and verify.same_row(ev, r)
+            assert verify.trust(ev, DEP)[0] == ("sealed" if backed_up else "unknown")
         assert still_run(at, got, speed=5).verdict == ("inconclusive" if backed_up else "ambiguous")
+        if not backed_up:  # the backup arrives after the row was matched: same row, now sealed
+            store.put_backup_batch(A, 1, root, sig, rs, ns, row_sigs(A, rs, ns=ns))
+            ev = store.evidence(chain[3])
+            assert verify.same_row(ev, chain[3]) and verify.trust(ev, DEP)[0] == "sealed"
         store.close()
+
+
+def test_backup_copies_do_not_use_up_the_row_budget(monkeypatch):
+    """Review fix: an archive in which every sealed row is also backed up reached the row budget
+    at half its size, and rows not sealed yet, read last, were never compared."""
+    monkeypatch.setattr(verify, "MAX_ROWS", 5)
+    rng = random.Random(8)
+    ws = [words(rng) for _ in range(5)]
+    rows = [cand(A, i + 1, w, T0 + 10_000 * i) for i, w in enumerate(ws)]
+    copies = [r._replace(source="backup") for r in rows]
+    d = run(*track((ws[4], 0, 10)), rows[:4] + copies)  # row 5 is not sealed yet
+    assert (d.verdict, d.checked) == ("content_match", 5)
+    more = cand(A, 6, words(rng), T0 + 50_000)
+    assert any("incomplete" in n for n in run(*track((ws[4], 0, 10)), [*rows, more]).notes)
 
 
 # --- C3 / round 2 #1 and #3: one partition of the whole upload -----------------------------

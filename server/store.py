@@ -95,7 +95,13 @@ CREATE TABLE IF NOT EXISTS videos (
 """
 _INDEX_TABLES = ("cameras", "batches", "rows", "gaps")
 _ROW = "seq, start_ms, duration_ms, event_flag, sha256, k2a"
+_CAND = "r.camera_id, r.seq, r.k2a, r.start_ms, r.duration_ms, r.sha256, r.event_flag"
 _SAME_ROW = " AND ".join(f"b.{c} = r.{c}" for c in f"camera_id, {_ROW}".split(", "))
+# The chain holds no notes: a row has the one backed up with it, if any.
+_SOURCES = (
+    ("chain", f"{_CAND}, b.note FROM rows r LEFT JOIN backup_rows b ON {_SAME_ROW}"),
+    ("backup", f"{_CAND}, r.note FROM backup_rows r"),
+)
 SCAN_PAGE = 1000  # candidate rows held in memory at a time
 EXACT_LIMIT = 10
 
@@ -358,13 +364,11 @@ class Store:
         """Rows with exactly this file hash: chain index first, then backup rows."""
         with self._lock:
             found = []
-            for table, source in (("rows", "chain"), ("backup_rows", "backup")):
+            for source, cols in _SOURCES:
                 found += [
                     Candidate(c, s, k, source, st, du, sha, ev, n)
                     for c, s, k, st, du, sha, ev, n in self._db.execute(
-                        "SELECT r.camera_id, r.seq, r.k2a, r.start_ms, r.duration_ms, r.sha256,"
-                        f" r.event_flag, b.note FROM {table} r LEFT JOIN backup_rows b"
-                        f" ON {_SAME_ROW} WHERE r.sha256 = ? LIMIT ?",
+                        f"SELECT {cols} WHERE r.sha256 = ? LIMIT ?",
                         (sha256, EXACT_LIMIT),
                     )
                 ]
@@ -384,14 +388,8 @@ class Store:
         if to_ms is not None:
             where.append("r.start_ms < ?")
             args.append(to_ms)
-        for table, source in (("rows", "chain"), ("backup_rows", "backup")):
-            # The chain holds no notes: a row has the one backed up with it, if any.
-            sql = (
-                "SELECT r.rowid, r.camera_id, r.seq, r.k2a, r.start_ms, r.duration_ms, r.sha256,"
-                f" r.event_flag, b.note FROM {table} r LEFT JOIN backup_rows b"
-                f" ON {_SAME_ROW}"
-                f" WHERE {' AND '.join(where)} ORDER BY r.rowid LIMIT ?"
-            )
+        for source, cols in _SOURCES:
+            sql = f"SELECT r.rowid, {cols} WHERE {' AND '.join(where)} ORDER BY r.rowid LIMIT ?"
             last = 0
             while True:
                 with self._lock:
@@ -425,7 +423,14 @@ class Store:
                         (cam, n),
                     )
                 ]
-                notes = [self._note(cam, r.seq) for r in rows]
+                notes = dict(
+                    self._db.execute(
+                        "SELECT seq, note FROM backup_rows"
+                        " WHERE camera_id = ? AND seq BETWEEN ? AND ?",
+                        (cam, rows[0].seq, rows[-1].seq),
+                    )
+                )
+                notes = [notes.get(r.seq) for r in rows]
                 batch = Batch(n, root, pq_sig_hash, sealed_at, rows, notes)
             cam_row = self.camera(cam)
             sig = None

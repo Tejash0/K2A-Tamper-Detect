@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import random
 import shutil
+import sqlite3
 import subprocess
 import time
 from dataclasses import replace
@@ -35,6 +36,7 @@ from server_helpers import (
 from k2a import record
 from server import verify
 from server.api import MAX_UPLOADS, BodyLimit, Config, _camera_hint, create_app
+from server.store import Store
 
 CAM = cam_hex("cam-api")
 NOW_MS = int(time.time() * 1000)
@@ -155,11 +157,27 @@ def test_backup_batch(client, store):
     zero_sha |= {"row_sigs": good["row_sigs"][:1], "notes": good["notes"][:1]}
     assert client.post("/api/backup/batch", json=zero_sha).status_code == 400
     too_many = {**good, "rows": good["rows"] * 200, "row_sigs": good["row_sigs"] * 200}
+    too_many["notes"] = good["notes"] * 200
     assert client.post("/api/backup/batch", json=too_many).status_code in (413, 422)
     assert client.post("/api/backup/batch", content=b"{not json").status_code == 422
     gap = rows(3, NOW_MS - 30_000, rng, first_seq=10)
     gap[2] = replace(gap[2], seq=9)  # signed by the camera, but seqs are not consecutive
     assert client.post("/api/backup/batch", json=batch_body(CAM, 2, gap)).status_code == 400
+
+
+def test_a_full_batch_fits(client, store):
+    with_key(client, store)
+    rs = rows(record.MAX_ROWS, NOW_MS - record.MAX_ROWS * 10_000 - 60_000, random.Random(2))
+    assert client.post("/api/backup/batch", json=batch_body(CAM, 1, rs)).status_code == 200
+
+
+def test_server_data_from_before_the_note_is_refused(tmp_path):
+    path = str(tmp_path / "old.sqlite3")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE backup_rows (camera_id TEXT, seq INTEGER, sha256 TEXT,"
+                   " start_ms INTEGER)")  # fmt: skip
+    with pytest.raises(RuntimeError, match="fresh data_dir"):
+        Store(path)
 
 
 def test_body_limits(client):

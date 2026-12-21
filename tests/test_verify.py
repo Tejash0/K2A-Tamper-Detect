@@ -94,7 +94,7 @@ def test_content_match_within_threshold(store):
     assert out["verdict"] == "content_match"
     assert out["match"]["seq"] == 2 and out["match"]["distance"] == verify.MATCH_BITS
     assert out["trust"] == "sealed" and out["pq_signature"] == "valid"
-    assert out["candidates_checked"] == 8  # 4 chain rows + the same 4 as backup rows
+    assert out["candidates_checked"] == 4  # chain rows; their backup copies do not count
 
 
 def test_no_match_beyond_threshold(store):
@@ -144,7 +144,7 @@ def test_hints_filter_candidates(store):
     assert by_cam["verdict"] == "content_match" and by_cam["match"]["camera"] == OTHER
     assert by_cam["candidates_checked"] == 4
     in_range = run(store, rand_hex(rng), probe, cam=CAM, from_ms=rs[0].start_ms, to_ms=rs[0].end_ms)
-    assert in_range["candidates_checked"] == 2  # seq 1: chain row and backup row
+    assert in_range["candidates_checked"] == 1  # seq 1
     out_of_range = run(store, rand_hex(rng), probe, from_ms=rs[1].start_ms)
     assert out_of_range["verdict"] == "no_match"
 
@@ -490,7 +490,7 @@ def test_camera_day_decides_in_under_10_s(shop, store, tmp_path):
     t = time.monotonic()
     out = verify_upload(store, DEP, str(shop.dir / "day.mp4"), None, None, None)
     elapsed = time.monotonic() - t
-    assert out["candidates_checked"] == 8640 + len(rs)  # the real rows are backed up too
+    assert out["candidates_checked"] == 8640
     assert out["verdict"] == "content_match", out
     assert elapsed < 10, elapsed
     spans = [s for s in out["match"]["spans"] if s["type"] in ("matched", "partial")]

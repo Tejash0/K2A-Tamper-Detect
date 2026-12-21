@@ -83,14 +83,14 @@ def notes(rs: list[record.Row]) -> list[bytes]:
     return [bytes.fromhex(r.sha256[2:]) * 4 for r in rs]
 
 
-def sign_batch(cam: str, batch_no: int, rs: list[record.Row], key=KEY) -> bytes:
+def sign_batch(cam: str, batch_no: int, rs: list[record.Row], key=KEY, ns=None) -> bytes:
     return record.sign_batch(
-        key, DEP, bytes.fromhex(cam[2:]), batch_no, root_of(cam, rs), notes(rs)
+        key, DEP, bytes.fromhex(cam[2:]), batch_no, root_of(cam, rs), ns or notes(rs)
     )
 
 
-def row_sigs(cam: str, rs: list[record.Row], key=KEY) -> list[bytes]:
-    pairs = zip(rs, notes(rs), strict=True)
+def row_sigs(cam: str, rs: list[record.Row], key=KEY, ns=None) -> list[bytes]:
+    pairs = zip(rs, ns or notes(rs), strict=True)
     return [record.sign_row(key, DEP, bytes.fromhex(cam[2:]), r, n) for r, n in pairs]
 
 
