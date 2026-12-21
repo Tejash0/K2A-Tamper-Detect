@@ -48,6 +48,7 @@ Cache:  experiments/.cache/roc_v2/; delete it to start from scratch. Every key h
 import argparse
 import csv
 import functools
+import glob
 import hashlib
 import inspect
 import json
@@ -74,7 +75,7 @@ from PIL import Image
 from v2_precheck import track as precheck_track  # clip darkness exactly as the pre-check ranks it
 
 from edge.segments import describe
-from k2a import hash_v1
+from k2a import hash_v1, note
 from k2a import hash_v2 as h
 from k2a import hash_v3 as h3
 from k2a.video import iter_frames
@@ -93,6 +94,7 @@ CACHE = os.path.join(ROOT, "experiments", ".cache", "roc_v2")
 FOLDER = {"Normal": "Normal_Videos_for_Event_Recognition"}
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "same_camera_negatives.json")
 SEGMENTS = 6
+NOTES = os.environ.get("K2A_NOTES", "1") == "1"  # 0: rows without brightness notes
 UPLOAD_SHIFT_S = 4.4  # off the segment grid by 4.4 s and the bucket grid by half a bucket
 UPLOADS_PER_CLIP = SEGMENTS  # later windows per clip: 60 s, as much as the archive holds
 # the decoding and hashing packages every hash depends on (imagehash's pHash uses scipy, PIL)
@@ -123,6 +125,7 @@ SAMECAM_COLUMNS = (
 )  # fmt: skip
 SPAN_COLUMNS = (
     "category", "clip", "export", "verdict", "expected", "verdict_ok", "oracle_ok", "problems",
+    "places_ok", "places_s",
 )  # fmt: skip
 
 
@@ -356,8 +359,8 @@ def verify_upload(path: str, rows: list[verify.Candidate]) -> verify.Decision:
 def archive(src: str, a: float, b: float) -> list[verify.Candidate]:
     """Clip time [a, b) recorded as the edge records it, rows described as the edge does."""
     pre = ["-vf", f"trim=start={a:g},setpts=PTS-STARTPTS"] if a else []
-    rows = []
-    for i, (path, start, end) in enumerate(cut(src, pre, b)):
+    rows, segs = [], cut(src, pre, b)
+    for i, (path, start, end) in enumerate(segs):
         t0 = me.CLIP_BASE_S + a  # the edge derives the first segment's start (None)
         d = describe(path, None if i == 0 else t0 + start, t0 + end)
         rows.append(
@@ -365,7 +368,7 @@ def archive(src: str, a: float, b: float) -> list[verify.Candidate]:
                 me.CLIP_CAMERA, i + 1, d.k2a, "chain", d.start_ms, d.duration_ms, d.sha256, 0
             )
         )
-    return rows
+    return with_notes(rows, [path for path, _, _ in segs])
 
 
 def upload(pieces: list[tuple[str, float, float]], crf: int) -> str:
@@ -430,12 +433,11 @@ def samecam_clip(src: str) -> list[tuple]:
     ]
 
 
-def spans_clip(src: str) -> list[tuple]:
-    """Stage 2 exports of the clip's first SEGMENTS segments, each verified against every
-    segment of the clip and scored by make_exports.check()."""
+def exports(src: str) -> str:
+    """Folder of the Stage 2 exports of the clip's first SEGMENTS segments (cached)."""
     # keyed on the code too: changed exports, ground truth, camera id or row hashes are rebuilt
     files = (me.__file__, inspect.getsourcefile(describe), me.record.__file__, h3.__file__)
-    code = (*map(_sha, files), hash_code(), str(SEGMENTS), inspect.getsource(spans_clip))
+    code = (*map(_sha, files), hash_code(), str(SEGMENTS), inspect.getsource(exports))
     out = os.path.join(CACHE, "exports", _key(_sha(src), *tools(), *code))
     if not os.path.isdir(out):
         tmp = out + ".part"
@@ -448,8 +450,51 @@ def spans_clip(src: str) -> list[tuple]:
             json.dump([[camera, s.seq, s.k2a, "chain", s.start_ms, s.duration_ms, s.sha256, 0]
                        for s in segs], f)  # fmt: skip
         os.replace(tmp, out)
+    return out
+
+
+def with_notes(rows: list[verify.Candidate], paths: list[str]) -> list[verify.Candidate]:
+    """The rows with the brightness note of their segment files (cached), unless switched off."""
+    if not NOTES:
+        return rows
+    out = []
+    for row, path in zip(rows, paths, strict=True):
+        assert row.sha256 == "0x" + _sha(path), path
+        dst = os.path.join(CACHE, "note", _key(_sha(path), _sha(note.__file__), hash_code()))
+        if not os.path.exists(dst):
+            pts, grays = zip(*iter_frames(path), strict=True)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(f"{dst}.{os.getpid()}", "wb") as f:
+                f.write(note.note(pts, grays))
+            os.replace(f.name, dst)
+        with open(dst, "rb") as f:
+            out.append(row._replace(note=f.read()))
+    return out
+
+
+def places_ok(exp: dict, places: list[verify.Place]) -> bool:
+    """Whether the stretch the verifier could not place lists its true recorded time."""
+    starts = {s["seq"]: s["start_ms"] for s in exp["segments"]}
+    for f, t in {(p.upload_from_s, p.upload_to_s) for p in places}:
+        here = [p for p in places if (p.upload_from_s, p.upload_to_s) == (f, t)]
+        for x in (f + 0.1 * (t - f), (f + t) / 2, t - 0.1 * (t - f)):
+            got = (p for p in exp["pieces"] if p["upload_s"][0] <= x < p["upload_s"][1])
+            piece = next(got, None)
+            if piece is None or piece["source"] != "recording":
+                return False
+            at = starts[piece["seq"]] + 1000 * (piece["record_s"][0] + x - piece["upload_s"][0])
+            if not any(p.camera == exp["camera"] and p.from_ms <= at <= p.to_ms for p in here):
+                return False
+    return bool(places)
+
+
+def spans_clip(src: str) -> list[tuple]:
+    """The clip's exports, each verified against every segment of the clip and scored by
+    make_exports.check()."""
+    out = exports(src)
     with open(os.path.join(out, "rows.json")) as f:
         rows = [verify.Candidate(*r) for r in json.load(f)]
+    rows = with_notes(rows, sorted(glob.glob(os.path.join(out, "segments", "*.mp4"))))
     result = []
     for name in me.NAMES:
         with open(os.path.join(out, "expected", f"{name}.json")) as f:
@@ -460,7 +505,9 @@ def spans_clip(src: str) -> list[tuple]:
         )
         result.append(
             (category_of(src), os.path.basename(src), name, d.verdict, "|".join(exp["verdicts"]),
-             int(d.verdict in exp["verdicts"]), int(not bad), "; ".join(bad))
+             int(d.verdict in exp["verdicts"]), int(not bad), "; ".join(bad),
+             int(places_ok(exp, d.places)) if d.places or d.verdict == "ambiguous" else "",
+             round(sum(p.to_ms - p.from_ms for p in d.places) / 1000, 1) if d.places else "")
         )  # fmt: skip
     return result
 
@@ -600,6 +647,7 @@ def provenance(clips: list[dict], args: argparse.Namespace) -> dict:
         "python": sys.version,
         "match_bits": verify.MATCH_BITS,
         "variant": h3.DEFAULT_VARIANT,
+        "notes": NOTES,
     }
 
 

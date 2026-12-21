@@ -12,8 +12,8 @@ const VERDICT = {
     'Perceptual similarity, not proof of origin: parts look like recorded footage, but recorded footage is skipped, or parts look like nothing recorded or differ from it. See the spans below.',
   ],
   ambiguous: [
-    'Looks like several recordings',
-    'Perceptual similarity only: more than one recorded segment looks about as close; narrow it with a camera or time range.',
+    'Fits more than one recorded moment',
+    'Perceptual similarity only: recorded footage from different moments looks about as close, as in a still scene. Narrow it with a camera or time range.',
   ],
   inconclusive: [
     'Similar, not settled',
@@ -292,7 +292,23 @@ function Result({ r }) {
           </ul>
         </div>
       )}
-      {r.alternatives.length > 0 && (
+      {r.places?.length > 0 && (
+        <div>
+          <h3 className="font-semibold">Where it could be from</h3>
+          <p>The exact moment cannot be told from the picture. It looks like footage from:</p>
+          <ul>
+            {r.places.map((p) => (
+              <li key={`${p.upload_from_s}-${p.camera}-${p.from_ms}`}>
+                {p.upload_from_s} to {p.upload_to_s} s of the file: between {fmtMs(p.from_ms)} and {fmtMs(p.to_ms)},
+                camera <span className="font-mono">{short(p.camera)}</span>,{' '}
+                {p.from_seq === p.to_seq ? `segment #${p.from_seq}` : `segments #${p.from_seq} to #${p.to_seq}`}
+              </li>
+            ))}
+          </ul>
+          {r.more_places && <p>Other times are possible too: this list is not complete.</p>}
+        </div>
+      )}
+      {r.alternatives.length > 0 && !r.places?.length && (
         <div>
           <h3 className="font-semibold">Other close segments</h3>
           <ul>

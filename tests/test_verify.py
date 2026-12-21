@@ -118,6 +118,10 @@ def test_two_close_segments_are_ambiguous(store):
     out = run(store, rand_hex(rng), flip(base, 1, rng))
     assert out["verdict"] == "ambiguous" and out["match"] is None
     assert sorted(a["seq"] for a in out["alternatives"]) == [1, 2]
+    (p,) = out["places"]  # two neighbouring segments: one stretch of time
+    assert (p["camera"], p["from_seq"], p["to_seq"]) == (CAM, 1, 2)
+    assert (p["from_ms"], p["to_ms"]) == (rs[0].start_ms, rs[1].end_ms)
+    assert out["more_places"] is False and out["trust"] == "unknown"
 
 
 def test_same_segment_from_chain_and_backup_is_not_ambiguous(store):
