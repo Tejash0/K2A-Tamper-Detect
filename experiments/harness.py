@@ -363,12 +363,13 @@ def archive(src: str, a: float, b: float) -> list[verify.Candidate]:
     for i, (path, start, end) in enumerate(segs):
         t0 = me.CLIP_BASE_S + a  # the edge derives the first segment's start (None)
         d = describe(path, None if i == 0 else t0 + start, t0 + end)
+        n = d.note if NOTES else None
         rows.append(
             verify.Candidate(
-                me.CLIP_CAMERA, i + 1, d.k2a, "chain", d.start_ms, d.duration_ms, d.sha256, 0
+                me.CLIP_CAMERA, i + 1, d.k2a, "chain", d.start_ms, d.duration_ms, d.sha256, 0, n
             )
         )
-    return with_notes(rows, [path for path, _, _ in segs])
+    return rows
 
 
 def upload(pieces: list[tuple[str, float, float]], crf: int) -> str:

@@ -200,4 +200,4 @@ def test_alerts_carry_the_detector_name(tmp_path):
 
 def test_sw_version_names_the_hash_in_bytes32():
     tag = sw_version()
-    assert len(tag) == 32 and tag.rstrip(b"\0") == f"k2a-edge/{VERSION} v3np".encode()
+    assert len(tag) == 32 and tag.rstrip(b"\0") == f"k2a-edge/{VERSION} v3np+n1".encode()

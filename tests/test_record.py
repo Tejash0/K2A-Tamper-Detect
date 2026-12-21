@@ -97,20 +97,31 @@ def test_batch_and_row_signatures(tmp_path):
     assert pub == r.public_bytes(key)
 
     root = r.merkle_root([r.leaf(CAM, row())])
-    sig = r.sign_batch(loaded, DEP, CAM, 7, root)
-    assert r.verify_batch(pub, sig, DEP, CAM, 7, root)
-    assert not r.verify_batch(pub, sig, DEP, CAM, 8, root)
-    assert not r.verify_batch(r.public_bytes(r.new_key()), sig, DEP, CAM, 7, root)
+    notes = [bytes(range(128)), bytes(128)]
+    sig = r.sign_batch(loaded, DEP, CAM, 7, root, notes)
+    assert r.verify_batch(pub, sig, DEP, CAM, 7, root, notes)
+    for other in (notes[::-1], notes[:1], [b"\x01" + notes[0][1:], notes[1]], [b"".join(notes)]):
+        assert not r.verify_batch(pub, sig, DEP, CAM, 7, root, other)
+    assert not r.verify_batch(pub, sig, DEP, CAM, 8, root, notes)
+    assert not r.verify_batch(r.public_bytes(r.new_key()), sig, DEP, CAM, 7, root, notes)
     other_chain = r.Deployment(DEP.chain_id + 1, DEP.address)
     other_contract = r.Deployment.of(DEP.chain_id, "0x" + "22" * 20)
-    assert not r.verify_batch(pub, sig, other_chain, CAM, 7, root)  # no cross-deployment replay
-    assert not r.verify_batch(pub, sig, other_contract, CAM, 7, root)
+    assert not r.verify_batch(
+        pub, sig, other_chain, CAM, 7, root, notes
+    )  # no cross-deployment replay
+    assert not r.verify_batch(pub, sig, other_contract, CAM, 7, root, notes)
     with pytest.raises(ValueError):
-        r.sign_batch(loaded, DEP, CAM, 0, root)
+        r.sign_batch(loaded, DEP, CAM, 0, root, notes)
 
-    rsig = r.sign_row(loaded, DEP, CAM, row())
-    assert r.verify_row(pub, rsig, DEP, CAM, row())
-    assert not r.verify_row(pub, sig, DEP, CAM, row())  # a batch signature is not a row one
+    rsig = r.sign_row(loaded, DEP, CAM, row(), notes[0])
+    assert r.verify_row(pub, rsig, DEP, CAM, row(), notes[0])
+    assert not r.verify_row(pub, rsig, DEP, CAM, row(), notes[1])
+    assert not r.verify_row(pub, rsig, DEP, CAM, row(), b"")
+    with pytest.raises(ValueError):
+        r.sign_row(loaded, DEP, CAM, row(), b"")
+    assert not r.verify_row(
+        pub, sig, DEP, CAM, row(), notes[0]
+    )  # a batch signature is not a row one
     assert len(r.sig_hash(sig)) == 32 and len(r.pq_key_hash(pub)) == 32
 
 
@@ -126,4 +137,6 @@ def test_alert_signatures_bind_every_field_and_the_deployment():
         pub, sig, r.Deployment(DEP.chain_id + 1, DEP.address), CAM, 1_000, "motion"
     )
     root = r.merkle_root([r.leaf(CAM, row())])
-    assert not r.verify_alert(pub, r.sign_batch(key, DEP, CAM, 1, root), DEP, CAM, 1_000, "motion")
+    assert not r.verify_alert(
+        pub, r.sign_batch(key, DEP, CAM, 1, root, [bytes(128)]), DEP, CAM, 1_000, "motion"
+    )

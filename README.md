@@ -1,8 +1,8 @@
 # K2A - blockchain-anchored perceptual hashing for CCTV evidence
 
 An edge camera agent records video as consecutive segments with a 10-second target length.
-Each segment gets a row: SHA-256 of the bytes and a 256-bit perceptual hash of the content (K2A v3).
-The camera signs every row and every batch with ML-DSA-44 (FIPS 204, quantum-safe).
+Each segment gets a row: SHA-256 of the bytes and a 256-bit perceptual hash of the content (K2A v3). Beside it the edge keeps a 128-byte brightness note.
+The camera signs every row and every batch, notes included, with ML-DSA-44 (FIPS 204, quantum-safe).
 One Merkle root per batch is sealed on the `EvidenceLogV2` contract; when capture resumes after a time discontinuity, the edge declares the gap on-chain.
 A verification server answers one question about an uploaded file: which recorded segment is this, and how far can that be trusted?
 
@@ -20,7 +20,7 @@ camera -> edge/ (ffmpeg, 10 s segments, signed logbook) -> EvidenceLogV2 (one Me
 
 | Part | Path | Port | Does |
 |---|---|---|---|
-| Shared package | `k2a/` | - | K2A-Hash v1 (frozen, paper 1) and v2, row format, Merkle tree, ML-DSA, PyAV decoder, contract ABI |
+| Shared package | `k2a/` | - | K2A-Hash v1 (frozen, paper 1), v2 and v3, brightness note, row format, Merkle tree, ML-DSA, PyAV decoder, contract ABI |
 | Edge agent | `edge/` | - | ffmpeg capture into 10 s segments, signed SQLite logbook, outbox that seals batches on-chain, motion or person detector, backup to the server |
 | Server | `server/` | 8600 | FastAPI: chain indexer, edge backups, `/api/verify`, `/api/chain`, `/api/health`, `/api/live` (WebSocket) |
 | Frontend | `frontend/` | 5173 | React pages Live, Verify, Chain. Vite proxies `/api` (and the WebSocket) to :8600 |
@@ -93,7 +93,7 @@ An upload that matches no recorded bytes and does not decode as video gets HTTP 
 | `signed` | No seal is proven, but the row is in an edge backup and its camera signature verifies with that registered key |
 | `unknown` | Neither is proven, or key material is missing; `notes` says why. A stored signature that does not verify, or a seal that disagrees with the camera's batch signature, adds a `TAMPER WARNING`: a discrepancy in the stored records or the seal, not a finding about the video's content |
 
-Trust always describes a stored row, never the uploaded file. With `basis: sha256` the upload is that row's file. With `basis: perceptual` it is the trust of the reference row the upload looks like: the top-level `trust` of a `content_match` or `edited` is the weakest among its `matched` and `partial` spans, and for other verdicts it is `unknown`. Trust is attached only if the stored row is still the matched one (every committed field: seq, start, duration, event flag, SHA-256, k2a).
+Trust always describes a stored row, never the uploaded file. With `basis: sha256` the upload is that row's file. With `basis: perceptual` it is the trust of the reference row the upload looks like: the top-level `trust` of a `content_match` or `edited` is the weakest among its `matched` and `partial` spans, and for other verdicts it is `unknown`. Trust is attached only if the stored row is still the matched one (every committed field: seq, start, duration, event flag, SHA-256, k2a; and the brightness note).
 The verifier checks the ML-DSA signature off-chain; the contract only authorises the camera's submitter and records the signature hash in its `BatchSealed` event.
 The submitter's Ethereum key never makes a row `sealed`: it is not the camera and it is not quantum-safe.
 The 2-bit match threshold was fixed on the 60 development clips and confirmed on 180 held-out clips (`experiments/roc_v3_heldout.md`).
@@ -118,7 +118,9 @@ When nothing in the upload can be placed (`ambiguous`, or `inconclusive` with no
 
 Temporal evidence: a matched run must reproduce at least 8 of the recording's bit changes between consecutive buckets, and 4 per 10 s of its length. A static or quiet scene looks like the same camera at other times; only the changes tell the times apart. With the first 60 s of `Shoplifting003` as the archive, 98 later 10 s windows (CRF 23 and 28) gave no `content_match` or `edited` (49 `no_match`, 44 `ambiguous`, 5 `inconclusive`), while trimmed, cut and spliced copies of the archive kept their verdicts. Re-checked with K2A v3 on the 60 development clips: 137 uploads of other times of the same clip gave no `content_match` or `edited` (80 `no_match`, 45 `ambiguous`, 12 `inconclusive`); the fixture cases are in `tests/fixtures/same_camera_negatives.json`.
 
-Brightness note (`k2a/note.py`): 128 bytes per segment, the mean gray level of 4x4 areas in each 1.25 s bucket. The matcher asks it only where the hash fits but cannot choose between times, and takes a moment only if it is close, clearly closer than every other possible moment, the upload's own light changes, and every short piece of the stretch agrees. It then names the likely time in `places` and the spans, but the verdict is at most `inconclusive`: brightness alone never makes a `content_match`. Where two such stretches of one camera do not follow on from each other, the upload can be `edited`. Otherwise the answer stays as it was, with a shorter list of `places`. On the 60 development clips it named the right time for 58 of 72 `ambiguous` benign copies and no wrong one, and raised the known edits reported `edited` from 76 to 115 of 132 (splices, replacements, cuts), with 0 benign copies `edited`. Only the experiments use it so far: the edge does not record it and the server's rows hold none.
+Brightness note (`k2a/note.py`): 128 bytes per segment, the mean gray level of 4x4 areas in each 1.25 s bucket. The matcher asks it only where the hash fits but cannot choose between times, and takes a moment only if it is close, clearly closer than every other possible moment, the upload's own light changes, and every short piece of the stretch agrees. It then names the likely time in `places` and the spans, but the verdict is at most `inconclusive`: brightness alone never makes a `content_match`. Where two such stretches of one camera do not follow on from each other, the upload can be `edited`. Otherwise the answer stays as it was, with a shorter list of `places`. On the 60 development clips it named the right time for 58 of 72 `ambiguous` benign copies and no wrong one, and raised the known edits reported `edited` from 76 to 115 of 132 (splices, replacements, cuts), with 0 benign copies `edited`.
+
+The note is not in the Merkle leaf and not on the chain. The camera's row signature covers the row's note and its batch signature covers all of the batch's notes, and the chain stores that signature's hash, so a note changed later breaks the seal (`TAMPER WARNING`). It reaches the server with the backup: a row known only from the chain has none and is matched by its hash alone. Logbooks and server data from before the note cannot be continued; the edge and the server refuse them and ask for a fresh `data_dir`.
 
 Limits (the match threshold is measured on held-out clips; the span margins and the temporal-evidence rule are set on the 60 development clips):
 

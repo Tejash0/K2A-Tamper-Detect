@@ -78,12 +78,20 @@ def seal(store, cam: str, batch_no: int, rs: list[record.Row], sig: bytes, block
     )
 
 
+def notes(rs: list[record.Row]) -> list[bytes]:
+    """A made-up brightness note per row, fixed by its sha256."""
+    return [bytes.fromhex(r.sha256[2:]) * 4 for r in rs]
+
+
 def sign_batch(cam: str, batch_no: int, rs: list[record.Row], key=KEY) -> bytes:
-    return record.sign_batch(key, DEP, bytes.fromhex(cam[2:]), batch_no, root_of(cam, rs))
+    return record.sign_batch(
+        key, DEP, bytes.fromhex(cam[2:]), batch_no, root_of(cam, rs), notes(rs)
+    )
 
 
 def row_sigs(cam: str, rs: list[record.Row], key=KEY) -> list[bytes]:
-    return [record.sign_row(key, DEP, bytes.fromhex(cam[2:]), r) for r in rs]
+    pairs = zip(rs, notes(rs), strict=True)
+    return [record.sign_row(key, DEP, bytes.fromhex(cam[2:]), r, n) for r, n in pairs]
 
 
 def row_json(r: record.Row) -> dict:
@@ -122,7 +130,9 @@ def record_like_edge(src: list[str], out, cam: str, base_s: float = 1_700_000_00
             first = None if i == 0 else base_s + float(start)
             d = describe(str(out / name), first, base_s + float(end))
             rows.append(
-                verify.Candidate(cam, i + 1, d.k2a, "chain", d.start_ms, d.duration_ms, d.sha256, 0)
+                verify.Candidate(
+                    cam, i + 1, d.k2a, "chain", d.start_ms, d.duration_ms, d.sha256, 0, d.note
+                )
             )
     (out / "concat.txt").write_text("".join(f"file 'seg_{i:03d}.mp4'\n" for i in range(len(rows))))
     rec = str(out / "rec.mp4")

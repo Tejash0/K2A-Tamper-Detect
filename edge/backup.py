@@ -160,6 +160,7 @@ class Backup:
                 }
                 for r in b.rows
             ],
+            "notes": ["0x" + n.hex() for n in b.notes],
             "row_sigs": ["0x" + s.hex() for s in b.row_sigs],
         }
 

@@ -3,7 +3,7 @@ import sqlite3
 import threading
 
 import pytest
-from edge_helpers import CAM, DEP, KEY, add, logbook
+from edge_helpers import CAM, DEP, KEY, add, logbook, note
 
 from edge.backup import Backup, ServerError
 from edge.logbook import SCHEMA, ClockError, Logbook, WrongDeployment, WrongHash
@@ -33,7 +33,7 @@ def test_batch_root_and_signature_verify(tmp_path):
     op = lb.next_op()
     assert op.root == record.merkle_root([record.leaf(CAM, r) for r in op.rows])
     pub = record.public_bytes(lb.key)
-    assert record.verify_batch(pub, op.batch_sig, DEP, CAM, 1, op.root)
+    assert record.verify_batch(pub, op.batch_sig, DEP, CAM, 1, op.root, lb.unbacked_batch().notes)
 
 
 def test_time_jump_seals_open_rows_then_declares_gap(tmp_path):
@@ -85,7 +85,7 @@ def test_logbook_holds_one_hash(tmp_path):
     lb.close()
     logbook(tmp_path).close()  # the same hash reopens
     args = (str(tmp_path / "lb.sqlite3"), CAM, KEY, DEP, 3)
-    with pytest.raises(WrongHash, match="use hash v3np, this edge writes v9xx; start a fresh"):
+    with pytest.raises(WrongHash, match="use hash v3np.n1, this edge writes v9xx; start a fresh"):
         Logbook(*args, hash_tag="v9xx")
     with sqlite3.connect(tmp_path / "lb.sqlite3") as db:
         db.execute("DELETE FROM meta WHERE key = 'hash'")  # as a logbook from before v3
@@ -96,7 +96,9 @@ def test_logbook_holds_one_hash(tmp_path):
 def test_prunable_only_sealed_and_unflagged(tmp_path):
     lb = logbook(tmp_path, seal_rows=2)
     add(lb, 0, n=2)
-    lb.append_segment(20_000, 10_000, 1, "0x" + "aa" * 32, "0x" + "aa" * 32, "flagged")
+    lb.append_segment(
+        20_000, 10_000, 1, "0x" + "aa" * 32, "0x" + "aa" * 32, note("aa" * 32), "flagged"
+    )
     lb.flush()
     assert lb.prunable() == []  # nothing confirmed yet
     while (op := lb.next_op()) is not None:
@@ -132,15 +134,16 @@ def test_backup_queue_follows_batches_and_flags(tmp_path):
     lb = logbook(tmp_path, seal_rows=2, mirror=False)
     for i, flag in enumerate([1, 0, 1]):
         h = "0x" + f"{i + 1:02x}" * 32
-        lb.append_segment(1_000_000 + i * 10_000, 10_000, flag, h, h, f"f{i}")
+        lb.append_segment(1_000_000 + i * 10_000, 10_000, flag, h, h, note(h[2:]), f"f{i}")
     assert lb.unbacked_video() is None  # batch 1 not accepted by the server yet
     b = lb.unbacked_batch()
     assert b.batch_no == 1 and [r.seq for r in b.rows] == [1, 2]
     assert b.root == record.merkle_root([record.leaf(CAM, r) for r in b.rows])
     pub = record.public_bytes(KEY)
-    assert record.verify_batch(pub, b.batch_sig, DEP, CAM, 1, b.root)
-    pairs = zip(b.rows, b.row_sigs, strict=True)
-    assert all(record.verify_row(pub, s, DEP, CAM, r) for r, s in pairs)
+    assert record.verify_batch(pub, b.batch_sig, DEP, CAM, 1, b.root, b.notes)
+    assert b.notes == [note("01" * 32), note("02" * 32)]
+    signed = zip(b.rows, b.notes, b.row_sigs, strict=True)
+    assert all(record.verify_row(pub, s, DEP, CAM, r, n) for r, n, s in signed)
     lb.mark_batch_backed_up(1)
     assert lb.unbacked_batch() is None  # seq 3 is still open
     assert lb.unbacked_video() == (1, "f0")  # seq 2 was not flagged

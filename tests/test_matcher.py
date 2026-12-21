@@ -25,6 +25,7 @@ from server_helpers import (
     cand,
     ffmpeg,
     kinds,
+    notes,
     record_like_edge,
     register,
     root_of,
@@ -114,7 +115,7 @@ def test_c1_same_camera_negatives_full_sweep(shop):
 # --- C2 / round 2 #5: evidence is bound to the whole committed row -------------------------
 
 
-@pytest.mark.parametrize("field", ["sha256", "event_flag"])
+@pytest.mark.parametrize("field", ["sha256", "event_flag", "note"])
 def test_c2_replaced_row_gets_no_trust(tmp_path, monkeypatch, field):
     store = Store(str(tmp_path / "s.sqlite3"))
     path = tmp_path / "x.mp4"
@@ -124,7 +125,7 @@ def test_c2_replaced_row_gets_no_trust(tmp_path, monkeypatch, field):
     sig = sign_batch(A, 1, rs)
     seal(store, A, 1, rs, sig, block=2)
     store.put_camera_key(A, PUB)
-    store.put_backup_batch(A, 1, "0x" + root_of(A, rs).hex(), sig, rs, row_sigs(A, rs))
+    store.put_backup_batch(A, 1, "0x" + root_of(A, rs).hex(), sig, rs, notes(rs), row_sigs(A, rs))
     good = verify_upload(store, DEP, str(path), None, None, None)
     assert (good["verdict"], good["basis"], good["trust"]) == ("exact", "sha256", "sealed")
     real, calls = store.evidence, []
@@ -132,6 +133,8 @@ def test_c2_replaced_row_gets_no_trust(tmp_path, monkeypatch, field):
     def swapped(c):  # the index was refreshed: another committed row at this camera + seq
         calls.append(c)
         ev = real(c)
+        if field == "note":
+            return replace(ev, note=bytes(128))
         other = replace(ev.row, **{field: "0x" + "cd" * 32 if field == "sha256" else 1})
         return replace(ev, row=other, chain_row=other, backup_row=other)
 
@@ -142,6 +145,57 @@ def test_c2_replaced_row_gets_no_trust(tmp_path, monkeypatch, field):
     assert out["match"]["spans"][0]["trust"] == "unknown" and "event_flag" not in out["match"]
     assert any("changed in the store" in n for n in out["notes"])
     store.close()
+
+
+def test_a_note_changed_on_the_server_raises_the_tamper_warning(tmp_path):
+    """The notes come from the backup, the seal from the chain: one changed byte of one row's
+    note breaks the camera's signature over the batch, whichever row was asked about."""
+    store = Store(str(tmp_path / "s.sqlite3"))
+    path = tmp_path / "x.mp4"
+    path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + random.Random(1).randbytes(4000))
+    sha = verify.sha256_file(str(path))
+    rs = [
+        record.Row(i + 1, T0 + 10_000 * i, 10_000, 0, h, "0x" + "ab" * 32)
+        for i, h in enumerate((sha, "0x" + "12" * 32))
+    ]
+    register(store, A)
+    sig = sign_batch(A, 1, rs)
+    seal(store, A, 1, rs, sig, block=2)
+    store.put_camera_key(A, PUB)
+    store.put_backup_batch(A, 1, "0x" + root_of(A, rs).hex(), sig, rs, notes(rs), row_sigs(A, rs))
+    assert verify_upload(store, DEP, str(path), None, None, None)["trust"] == "sealed"
+    for seq in (2, 1):  # its neighbour's note, then its own too
+        n = notes(rs)[seq - 1]
+        store._db.execute(
+            "UPDATE backup_rows SET note = ? WHERE seq = ?", (bytes([n[0] ^ 1]) + n[1:], seq)
+        )
+        out = verify_upload(store, DEP, str(path), None, None, None)
+        assert (out["verdict"], out["trust"]) == ("exact", "unknown")
+        assert any("TAMPER" in x for x in out["notes"]), out["notes"]
+    store.close()
+
+
+def test_the_store_hands_each_row_its_own_note(tmp_path):
+    """A sealed row has the note backed up with it; a row known only from the chain has none and
+    is matched by its hash alone."""
+    want = [r._replace(k2a=hash_v2.digest(STILL)) for r in still_rows(12, speed=5)]
+    rs = [record.Row(r.seq, r.start_ms, r.duration_ms, 0, r.sha256, r.k2a) for r in want]
+    at = np.arange(200, 800) / 10
+    for backed_up in (True, False):
+        store = Store(str(tmp_path / f"{backed_up}.sqlite3"))
+        register(store, A)
+        sig = sign_batch(A, 1, rs)
+        seal(store, A, 1, rs, sig, block=2)
+        if backed_up:
+            root = "0x" + root_of(A, rs).hex()
+            store.put_backup_batch(A, 1, root, sig, rs, [r.note for r in want], row_sigs(A, rs))
+        got = list(store.candidates(None, None, None))
+        chain = [r for r in got if r.source == "chain"]
+        assert chain == (want if backed_up else [r._replace(note=None) for r in want])
+        assert store.by_sha(want[3].sha256)[0] == chain[3]
+        assert all(store.evidence(r).note == r.note for r in got)
+        assert still_run(at, got, speed=5).verdict == ("inconclusive" if backed_up else "ambiguous")
+        store.close()
 
 
 # --- C3 / round 2 #1 and #3: one partition of the whole upload -----------------------------

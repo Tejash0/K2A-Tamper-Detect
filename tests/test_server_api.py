@@ -20,6 +20,7 @@ from server_helpers import (
     cam_hex,
     ffmpeg,
     flip,
+    notes,
     rand_hex,
     record_like_edge,
     register,
@@ -69,6 +70,7 @@ def batch_body(cam, batch_no, rs, key=KEY):
         "root": "0x" + root_of(cam, rs).hex(),
         "batch_sig": "0x" + sign_batch(cam, batch_no, rs, key).hex(),
         "rows": [row_json(r) for r in rs],
+        "notes": ["0x" + n.hex() for n in notes(rs)],
         "row_sigs": ["0x" + s.hex() for s in row_sigs(cam, rs, key)],
     }
 
@@ -123,6 +125,17 @@ def test_backup_batch(client, store):
     assert client.post("/api/backup/batch", json=bad_row_sig).status_code == 401
     short = {**good, "row_sigs": good["row_sigs"][:2]}
     assert client.post("/api/backup/batch", json=short).status_code == 400
+    # the camera signed each row and the batch with its notes: another note is refused
+    changed = "0x" + (notes(rs)[1][:-1] + b"\x00").hex()
+    other_note = {**good, "notes": [good["notes"][0], changed, good["notes"][2]]}
+    assert client.post("/api/backup/batch", json=other_note).status_code == 401
+    assert (
+        client.post("/api/backup/batch", json={**good, "notes": good["notes"][:2]}).status_code
+        == 400
+    )
+    for bad in ("0x00", good["notes"][0][:-2]):
+        body = {**good, "notes": [bad] * 3}
+        assert client.post("/api/backup/batch", json=body).status_code == 422
     # a different, validly signed batch under the same number: the edge forked
     other = rows(3, NOW_MS - 60_000, rng)
     assert client.post("/api/backup/batch", json=batch_body(CAM, 1, other)).status_code == 409
@@ -139,7 +152,7 @@ def test_backup_batch(client, store):
         body = {**good, "rows": [{**good["rows"][0], **bad_row}] + good["rows"][1:]}
         assert client.post("/api/backup/batch", json=body).status_code == 422, bad_row
     zero_sha = {**good, "rows": [{**good["rows"][0], "sha256": "0x" + "00" * 32}]}
-    zero_sha["row_sigs"] = good["row_sigs"][:1]
+    zero_sha |= {"row_sigs": good["row_sigs"][:1], "notes": good["notes"][:1]}
     assert client.post("/api/backup/batch", json=zero_sha).status_code == 400
     too_many = {**good, "rows": good["rows"] * 200, "row_sigs": good["row_sigs"] * 200}
     assert client.post("/api/backup/batch", json=too_many).status_code in (413, 422)
@@ -280,7 +293,9 @@ def test_verify_perceptual_match_over_http(client, store, tmp_path):
     with_key(client, store)
     sig = sign_batch(CAM, 1, rs)  # ML-DSA is randomised: the seal and the backup share one
     seal(store, CAM, 1, rs, sig, block=2)
-    store.put_backup_batch(CAM, 1, "0x" + root_of(CAM, rs).hex(), sig, rs, row_sigs(CAM, rs))
+    store.put_backup_batch(
+        CAM, 1, "0x" + root_of(CAM, rs).hex(), sig, rs, notes(rs), row_sigs(CAM, rs)
+    )
     copy = tmp_path / "copy.mp4"
     ffmpeg("-i", rec, *ENC, "-crf", "28", str(copy))
     files = {"file": ("copy.mp4", copy.read_bytes(), "video/mp4")}

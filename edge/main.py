@@ -202,7 +202,7 @@ class Agent:
             raise ClockError(f"{final} exists: the clock repeated a time") from e
         try:
             row = self.logbook.append_segment(
-                start_ms, end_ms - start_ms, flag, d.sha256, d.k2a, final
+                start_ms, end_ms - start_ms, flag, d.sha256, d.k2a, d.note, final
             )
         except BaseException:
             os.unlink(final)  # no row, no file: the source in incoming/ is still intact

@@ -13,11 +13,14 @@ test/fixtures/merkle_vectors.json pins this agreement for both test suites.
 Signatures are ML-DSA-44 (FIPS 204). The context string names the message kind
 and the deployment (chain id + contract address), so a signature made for one
 deployment never verifies for another. They are verified off-chain; the chain
-stores only keccak256 of the batch signature.
+stores only keccak256 of the batch signature. Both also cover the brightness notes
+(k2a/note.py), which are not in the leaf: a row signature its own, a batch signature all of
+its rows', so the sealed signature hash commits to them without the contract knowing.
 """
 
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from cryptography.exceptions import InvalidSignature
@@ -26,11 +29,12 @@ from eth_abi import encode
 from eth_hash.auto import keccak
 
 ROW_TYPES = ("bytes32", "uint64", "uint64", "uint32", "uint8", "bytes32", "bytes32")
-ROW_CONTEXT = b"K2A/row/v1/"
-BATCH_CONTEXT = b"K2A/batch/v1/"
+ROW_CONTEXT = b"K2A/row/v2/"  # v2: with the brightness note
+BATCH_CONTEXT = b"K2A/batch/v2/"
 ALERT_CONTEXT = b"K2A/alert/v1/"
 MAX_ROWS = 512  # EvidenceLogV2.MAX_ROWS
 ZERO32 = b"\x00" * 32
+NOTE_BYTES = 128  # k2a.note.BYTES, without loading the video decoder
 EVENT_NONE, EVENT_SEEN, EVENT_UNKNOWN = 0, 1, 2  # UNKNOWN: detector unavailable
 
 _HEX32 = re.compile(r"0x[0-9a-f]{64}")
@@ -183,24 +187,41 @@ def pq_key_hash(public: bytes) -> bytes:
     return keccak(public)
 
 
-def batch_message(cam: bytes, batch_no: int, root: bytes) -> bytes:
+def notes_hash(notes: Sequence[bytes]) -> bytes:
+    """keccak256 of the notes in row order (all of one length, so the split is unambiguous)."""
+    if any(len(n) != NOTE_BYTES for n in notes):
+        raise ValueError(f"a brightness note is {NOTE_BYTES} bytes")
+    return keccak(b"".join(notes))
+
+
+def row_message(cam: bytes, row: Row, note: bytes) -> bytes:
+    return leaf(cam, row) + notes_hash([note])
+
+
+def batch_message(cam: bytes, batch_no: int, root: bytes, notes: Sequence[bytes]) -> bytes:
     if batch_no < 1:
         raise ValueError("batch numbers start at 1")
-    return encode(("bytes32", "uint64", "bytes32"), (cam, batch_no, root))
+    types = ("bytes32", "uint64", "bytes32", "bytes32")
+    return encode(types, (cam, batch_no, root, notes_hash(notes)))
 
 
 def alert_message(cam: bytes, t_ms: int, kind: str) -> bytes:
     return encode(("bytes32", "uint64", "string"), (cam, t_ms, kind))
 
 
-def sign_row(key: MLDSA44PrivateKey, dep: Deployment, cam: bytes, row: Row) -> bytes:
-    return key.sign(leaf(cam, row), dep.context(ROW_CONTEXT))
+def sign_row(key: MLDSA44PrivateKey, dep: Deployment, cam: bytes, row: Row, note: bytes) -> bytes:
+    return key.sign(row_message(cam, row, note), dep.context(ROW_CONTEXT))
 
 
 def sign_batch(
-    key: MLDSA44PrivateKey, dep: Deployment, cam: bytes, batch_no: int, root: bytes
+    key: MLDSA44PrivateKey,
+    dep: Deployment,
+    cam: bytes,
+    batch_no: int,
+    root: bytes,
+    notes: Sequence[bytes],
 ) -> bytes:
-    return key.sign(batch_message(cam, batch_no, root), dep.context(BATCH_CONTEXT))
+    return key.sign(batch_message(cam, batch_no, root, notes), dep.context(BATCH_CONTEXT))
 
 
 def sign_alert(key: MLDSA44PrivateKey, dep: Deployment, cam: bytes, t_ms: int, kind: str) -> bytes:
@@ -215,14 +236,27 @@ def _verify(public: bytes, sig: bytes, msg: bytes, context: bytes) -> bool:
     return True
 
 
-def verify_row(public: bytes, sig: bytes, dep: Deployment, cam: bytes, row: Row) -> bool:
-    return _verify(public, sig, leaf(cam, row), dep.context(ROW_CONTEXT))
+def verify_row(
+    public: bytes, sig: bytes, dep: Deployment, cam: bytes, row: Row, note: bytes
+) -> bool:
+    if len(note) != NOTE_BYTES:
+        return False
+    return _verify(public, sig, row_message(cam, row, note), dep.context(ROW_CONTEXT))
 
 
 def verify_batch(
-    public: bytes, sig: bytes, dep: Deployment, cam: bytes, batch_no: int, root: bytes
+    public: bytes,
+    sig: bytes,
+    dep: Deployment,
+    cam: bytes,
+    batch_no: int,
+    root: bytes,
+    notes: Sequence[bytes],
 ) -> bool:
-    return _verify(public, sig, batch_message(cam, batch_no, root), dep.context(BATCH_CONTEXT))
+    if any(len(n) != NOTE_BYTES for n in notes):
+        return False
+    msg = batch_message(cam, batch_no, root, notes)
+    return _verify(public, sig, msg, dep.context(BATCH_CONTEXT))
 
 
 def verify_alert(

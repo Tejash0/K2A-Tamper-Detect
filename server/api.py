@@ -36,7 +36,7 @@ from .indexer import Indexer
 from .store import Conflict, Store
 
 MB = 1 << 20
-JSON_LIMIT = 4 * MB  # a full 512-row batch with row signatures is about 2.6 MB
+JSON_LIMIT = 4 * MB  # a full 512-row batch with row signatures is about 2.8 MB
 MULTIPART_OVERHEAD = 64 * 1024
 UPLOAD_PATHS = ("/api/backup/video", "/api/verify")
 MAX_UPLOADS = 4  # concurrent uploads; bounds temp disk use and decode CPU
@@ -49,6 +49,7 @@ CAMERA_NAME_MAX = 64
 
 HEX32 = r"^0x[0-9a-f]{64}$"
 SIG_HEX = rf"^0x[0-9a-f]{{{2 * SIG_BYTES}}}$"
+NOTE_HEX = rf"^0x[0-9a-f]{{{2 * record.NOTE_BYTES}}}$"
 PUB_HEX = rf"^0x[0-9a-f]{{{2 * PUB_BYTES}}}$"
 I64 = 2**63  # SQLite INTEGER is signed 64-bit; larger values would raise, not 4xx
 
@@ -82,6 +83,7 @@ class Config:
 
 Hex32 = Annotated[str, Field(pattern=HEX32)]
 SigHex = Annotated[str, Field(pattern=SIG_HEX)]
+NoteHex = Annotated[str, Field(pattern=NOTE_HEX)]
 
 
 class _Body(BaseModel):
@@ -108,6 +110,7 @@ class BatchIn(_Body):
     root: Hex32
     batch_sig: SigHex
     rows: list[RowIn] = Field(min_length=1, max_length=record.MAX_ROWS)
+    notes: list[NoteHex] = Field(min_length=1, max_length=record.MAX_ROWS)
     row_sigs: list[SigHex] = Field(min_length=1, max_length=record.MAX_ROWS)
 
 
@@ -378,8 +381,8 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.post("/api/backup/batch")
     def backup_batch(body: BatchIn):
-        if len(body.rows) != len(body.row_sigs):
-            raise HTTPException(400, "rows and row_sigs differ in length")
+        if not len(body.rows) == len(body.row_sigs) == len(body.notes):
+            raise HTTPException(400, "rows, notes and row_sigs differ in length")
         pub = need_key(body.camera_id, 409)
         cam = _b(body.camera_id)
         try:
@@ -391,15 +394,17 @@ def create_app(cfg: Config) -> FastAPI:
         root = _b(body.root)
         if record.merkle_root([record.leaf(cam, r) for r in rows]) != root:
             raise HTTPException(400, "rows do not hash to root")
-        sig = _b(body.batch_sig)
-        if not record.verify_batch(pub, sig, dep, cam, body.batch_no, root):
+        sig, notes = _b(body.batch_sig), [_b(n) for n in body.notes]
+        if not record.verify_batch(pub, sig, dep, cam, body.batch_no, root, notes):
             raise HTTPException(401, "batch signature does not verify")
         row_sigs = [_b(s) for s in body.row_sigs]
-        for r, s in zip(rows, row_sigs, strict=True):
-            if not record.verify_row(pub, s, dep, cam, r):
+        for r, n, s in zip(rows, notes, row_sigs, strict=True):
+            if not record.verify_row(pub, s, dep, cam, r, n):
                 raise HTTPException(401, f"row {r.seq} signature does not verify")
         try:
-            store.put_backup_batch(body.camera_id, body.batch_no, body.root, sig, rows, row_sigs)
+            store.put_backup_batch(
+                body.camera_id, body.batch_no, body.root, sig, rows, notes, row_sigs
+            )
         except Conflict as e:
             raise HTTPException(409, str(e)) from e
         return {"ok": True}

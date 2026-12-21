@@ -118,7 +118,8 @@ class NotVideo(ValueError):
 
 
 class Candidate(NamedTuple):
-    """A stored row as the matcher sees it; every field of the committed Merkle leaf."""
+    """A stored row as the matcher sees it: every field of the committed Merkle leaf, and the
+    note its camera signed with it."""
 
     camera: str  # 0x + 64 hex
     seq: int
@@ -140,6 +141,7 @@ class Batch:
     pq_sig_hash: str
     sealed_at: int  # block timestamp, unix seconds
     rows: list[record.Row]
+    notes: list[bytes | None]  # of those rows, as backed up
 
 
 @dataclass(frozen=True)
@@ -153,6 +155,7 @@ class Evidence:
     batch_sig: bytes | None
     backup_row: record.Row | None
     row_sig: bytes | None
+    note: bytes | None  # the brightness note backed up with that very row
 
 
 @dataclass(frozen=True)
@@ -1433,16 +1436,17 @@ def trust(ev: Evidence, dep: record.Deployment) -> tuple[str, str, list[str]]:
                 " so the seal is not proven to come from the camera"
             )
         elif (
-            record.verify_batch(public, ev.batch_sig, dep, cam, b.batch_no, _b(b.root))
+            None not in b.notes
+            and record.verify_batch(public, ev.batch_sig, dep, cam, b.batch_no, _b(b.root), b.notes)
             and "0x" + record.sig_hash(ev.batch_sig).hex() == b.pq_sig_hash
         ):
             return "sealed", "valid", []
         else:
             return "unknown", "invalid", [_TAMPER_SEAL]
-    if ev.backup_row == row and ev.row_sig is not None:
+    if ev.backup_row == row and ev.row_sig is not None and ev.note is not None:
         if not key_ok:
             return "unknown", "missing", notes + ["signed row, but the camera key is not backed up"]
-        if record.verify_row(public, ev.row_sig, dep, cam, row):
+        if record.verify_row(public, ev.row_sig, dep, cam, row, ev.note):
             return "signed", "valid", notes or ["signed by the camera, not sealed on-chain yet"]
         return "unknown", "invalid", [_tamper("row")]
     return "unknown", "missing", notes or ["not proven by the chain index or a camera signature"]
@@ -1480,12 +1484,13 @@ def _describe(c: Candidate, distance: int | None) -> dict:
 
 
 def same_row(ev: Evidence | None, c: Candidate) -> bool:
-    """The evidence is about the very row that was matched: every field of the committed leaf
-    (the store may have replaced the row since, even with a valid seal of its own)."""
+    """The evidence is about the very row that was matched: every field of the committed leaf and
+    the note (the store may have replaced the row since, even with a valid seal of its own)."""
     r = None if ev is None else ev.row
     return (
         r is not None
         and ev.camera == c.camera
+        and ev.note == c.note
         and (r.seq, r.start_ms, r.duration_ms, r.event_flag, r.sha256, r.k2a)
         == (c.seq, c.start_ms, c.duration_ms, c.event_flag, c.sha256, c.k2a)
     )

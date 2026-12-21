@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS backup_rows (
     event_flag INTEGER NOT NULL,
     sha256 TEXT NOT NULL,
     k2a TEXT NOT NULL,
+    note BLOB NOT NULL CHECK (length(note) = 128),
     row_sig BLOB NOT NULL,
     PRIMARY KEY (camera_id, seq)
 );
@@ -94,6 +95,7 @@ CREATE TABLE IF NOT EXISTS videos (
 """
 _INDEX_TABLES = ("cameras", "batches", "rows", "gaps")
 _ROW = "seq, start_ms, duration_ms, event_flag, sha256, k2a"
+_SAME_ROW = " AND ".join(f"b.{c} = r.{c}" for c in f"camera_id, {_ROW}".split(", "))
 SCAN_PAGE = 1000  # candidate rows held in memory at a time
 EXACT_LIMIT = 10
 
@@ -115,6 +117,11 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(SCHEMA)
+        if "note" not in [r[1] for r in self._db.execute("PRAGMA table_info(backup_rows)")]:
+            raise RuntimeError(
+                f"{path} holds backups from before the brightness note, whose signatures no longer"
+                " verify; start the server with a fresh data_dir"
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -292,6 +299,7 @@ class Store:
         root: str,
         sig: bytes,
         rows: list[record.Row],
+        notes: list[bytes],
         row_sigs: list[bytes],
     ) -> None:
         """Store a verified batch; identical re-uploads are no-ops, different ones Conflict."""
@@ -301,18 +309,18 @@ class Store:
             ).fetchone()
             if old is not None and old[0] != root:
                 raise Conflict(f"batch {batch_no} already backed up with root {old[0]}")
-            for r in rows:
+            for r, n in zip(rows, notes, strict=True):
                 have = self._backup_row(cam, r.seq)
-                if have is not None and have != r:
+                if have is not None and (have, self._note(cam, r.seq)) != (r, n):
                     raise Conflict(f"row {r.seq} already backed up with different content")
             self._db.execute(
                 "INSERT OR IGNORE INTO batch_sigs VALUES (?, ?, ?, ?)", (cam, batch_no, root, sig)
             )
             self._db.executemany(
-                "INSERT OR IGNORE INTO backup_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO backup_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    (cam, r.seq, r.start_ms, r.duration_ms, r.event_flag, r.sha256, r.k2a, s)
-                    for r, s in zip(rows, row_sigs, strict=True)
+                    (cam, r.seq, r.start_ms, r.duration_ms, r.event_flag, r.sha256, r.k2a, n, s)
+                    for r, n, s in zip(rows, notes, row_sigs, strict=True)
                 ],
             )
 
@@ -321,6 +329,12 @@ class Store:
             f"SELECT {_ROW} FROM backup_rows WHERE camera_id = ? AND seq = ?", (cam, seq)
         ).fetchone()
         return None if r is None else record.Row(*r)
+
+    def _note(self, cam: str, seq: int) -> bytes | None:
+        r = self._db.execute(
+            "SELECT note FROM backup_rows WHERE camera_id = ? AND seq = ?", (cam, seq)
+        ).fetchone()
+        return None if r is None else bytes(r[0])
 
     def _chain_row(self, cam: str, seq: int) -> record.Row | None:
         r = self._db.execute(
@@ -346,11 +360,11 @@ class Store:
             found = []
             for table, source in (("rows", "chain"), ("backup_rows", "backup")):
                 found += [
-                    Candidate(c, s, k, source, st, du, sha, ev)
-                    for c, s, k, st, du, sha, ev in self._db.execute(
-                        "SELECT camera_id, seq, k2a, start_ms, duration_ms, sha256, event_flag"
-                        f" FROM {table}"
-                        " WHERE sha256 = ? LIMIT ?",
+                    Candidate(c, s, k, source, st, du, sha, ev, n)
+                    for c, s, k, st, du, sha, ev, n in self._db.execute(
+                        "SELECT r.camera_id, r.seq, r.k2a, r.start_ms, r.duration_ms, r.sha256,"
+                        f" r.event_flag, b.note FROM {table} r LEFT JOIN backup_rows b"
+                        f" ON {_SAME_ROW} WHERE r.sha256 = ? LIMIT ?",
                         (sha256, EXACT_LIMIT),
                     )
                 ]
@@ -360,21 +374,23 @@ class Store:
         self, cam: str | None, from_ms: int | None, to_ms: int | None
     ) -> Iterator[Candidate]:
         """Chain rows, then backup rows, overlapping the hints; one page in memory at a time."""
-        where, args = ["rowid > ?"], []
+        where, args = ["r.rowid > ?"], []
         if cam is not None:
-            where.append("camera_id = ?")
+            where.append("r.camera_id = ?")
             args.append(cam)
         if from_ms is not None:
-            where.append("start_ms + duration_ms > ?")
+            where.append("r.start_ms + r.duration_ms > ?")
             args.append(from_ms)
         if to_ms is not None:
-            where.append("start_ms < ?")
+            where.append("r.start_ms < ?")
             args.append(to_ms)
         for table, source in (("rows", "chain"), ("backup_rows", "backup")):
+            # The chain holds no notes: a row has the one backed up with it, if any.
             sql = (
-                "SELECT rowid, camera_id, seq, k2a, start_ms, duration_ms, sha256, event_flag"
-                f" FROM {table}"
-                f" WHERE {' AND '.join(where)} ORDER BY rowid LIMIT ?"
+                "SELECT r.rowid, r.camera_id, r.seq, r.k2a, r.start_ms, r.duration_ms, r.sha256,"
+                f" r.event_flag, b.note FROM {table} r LEFT JOIN backup_rows b"
+                f" ON {_SAME_ROW}"
+                f" WHERE {' AND '.join(where)} ORDER BY r.rowid LIMIT ?"
             )
             last = 0
             while True:
@@ -382,8 +398,8 @@ class Store:
                     page = self._db.execute(sql, (last, *args, SCAN_PAGE)).fetchall()
                 if not page:
                     break
-                for _, c, s, k, st, du, sha, ev in page:
-                    yield Candidate(c, s, k, source, st, du, sha, ev)
+                for _, c, s, k, st, du, sha, ev, n in page:
+                    yield Candidate(c, s, k, source, st, du, sha, ev, n)
                 last = page[-1][0]
 
     def evidence(self, cand: Candidate) -> Evidence:
@@ -409,7 +425,8 @@ class Store:
                         (cam, n),
                     )
                 ]
-                batch = Batch(n, root, pq_sig_hash, sealed_at, rows)
+                notes = [self._note(cam, r.seq) for r in rows]
+                batch = Batch(n, root, pq_sig_hash, sealed_at, rows, notes)
             cam_row = self.camera(cam)
             sig = None
             if batch is not None:
@@ -426,9 +443,11 @@ class Store:
                         (cam, seq),
                     ).fetchone()[0]
                 )
+            row = chain_row if cand.source == "chain" else backup_row
             return Evidence(
                 camera=cam,
-                row=chain_row if cand.source == "chain" else backup_row,
+                row=row,
+                note=self._note(cam, seq) if backup_row is not None and backup_row == row else None,
                 chain_row=chain_row,
                 batch=batch,
                 pq_key_hash=cam_row["pq_key_hash"] if cam_row else None,

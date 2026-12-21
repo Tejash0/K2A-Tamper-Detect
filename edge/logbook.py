@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS segments (
     event_flag INTEGER NOT NULL,
     sha256 TEXT NOT NULL,
     k2a TEXT NOT NULL,
+    note BLOB NOT NULL CHECK (length(note) = 128),
     row_sig BLOB NOT NULL,
     file TEXT NOT NULL,
     batch_no INTEGER,
@@ -66,7 +67,7 @@ CREATE TABLE IF NOT EXISTS chain_ops (
     backed_up INTEGER NOT NULL DEFAULT 0
 );
 CREATE TRIGGER IF NOT EXISTS segments_append_only BEFORE UPDATE OF
-    seq, start_ms, duration_ms, event_flag, sha256, k2a, row_sig, file ON segments
+    seq, start_ms, duration_ms, event_flag, sha256, k2a, note, row_sig, file ON segments
 BEGIN SELECT RAISE(ABORT, 'segments are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS segments_no_delete BEFORE DELETE ON segments
 BEGIN SELECT RAISE(ABORT, 'segments are append-only'); END;
@@ -120,6 +121,7 @@ class BackupBatch:
     root: bytes
     batch_sig: bytes
     rows: list[record.Row]
+    notes: list[bytes]
     row_sigs: list[bytes]
 
 
@@ -206,7 +208,14 @@ class Logbook:
             )
 
     def append_segment(
-        self, start_ms: int, duration_ms: int, event_flag: int, sha256: str, k2a: str, file: str
+        self,
+        start_ms: int,
+        duration_ms: int,
+        event_flag: int,
+        sha256: str,
+        k2a: str,
+        note: bytes,
+        file: str,
     ) -> record.Row:
         """Sign and store one closed segment; queue a gap and/or a batch when due."""
         with self._lock, self._tx():
@@ -220,11 +229,11 @@ class Logbook:
                 # A discontinuity: seal what is open, then declare the gap, in that order.
                 self._queue_batch(force=True)
                 self._queue_gap(start_ms, GAP_DISCONTINUITY)
-            sig = record.sign_row(self.key, self.dep, self.cam, row)
+            sig = record.sign_row(self.key, self.dep, self.cam, row, note)
             self._db.execute(
                 "INSERT INTO segments (seq, start_ms, duration_ms, event_flag, sha256, k2a,"
-                " row_sig, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (row.seq, start_ms, duration_ms, event_flag, sha256, k2a, sig, file),
+                " note, row_sig, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (row.seq, start_ms, duration_ms, event_flag, sha256, k2a, note, sig, file),
             )
             self._queue_batch(force=False)
             return row
@@ -262,7 +271,14 @@ class Logbook:
             last_no = self._db.execute("SELECT COALESCE(MAX(batch_no), 0) FROM chain_ops")
             batch_no = 1 + last_no.fetchone()[0]
             root = record.merkle_root([record.leaf(self.cam, r) for r in rows])
-            sig = record.sign_batch(self.key, self.dep, self.cam, batch_no, root)
+            notes = [
+                n
+                for (n,) in self._db.execute(
+                    "SELECT note FROM segments WHERE seq BETWEEN ? AND ? ORDER BY seq",
+                    (take[0], take[-1]),
+                )
+            ]
+            sig = record.sign_batch(self.key, self.dep, self.cam, batch_no, root, notes)
             self._db.execute(
                 "INSERT INTO chain_ops (kind, batch_no, first_seq, last_seq, root, batch_sig)"
                 " VALUES ('batch', ?, ?, ?, ?, ?)",
@@ -347,7 +363,8 @@ class Logbook:
                 return None
             batch_no, first, last, root, sig = r
             segs = self._db.execute(
-                f"SELECT {_ROW_COLS}, row_sig FROM segments WHERE seq BETWEEN ? AND ? ORDER BY seq",
+                f"SELECT {_ROW_COLS}, note, row_sig FROM segments"
+                " WHERE seq BETWEEN ? AND ? ORDER BY seq",
                 (first, last),
             ).fetchall()
             return BackupBatch(
@@ -356,6 +373,7 @@ class Logbook:
                 sig,
                 [record.Row(*s[:6]) for s in segs],
                 [s[6] for s in segs],
+                [s[7] for s in segs],
             )
 
     def mark_batch_backed_up(self, batch_no: int) -> None:
@@ -402,7 +420,8 @@ class Logbook:
         """Append everything past the mirror's high-water marks; never raises."""
         seq_hw, op_hw = self._high_water("mirror_seq"), self._high_water("mirror_op")
         segs = self._db.execute(
-            f"SELECT {_ROW_COLS}, row_sig, file FROM segments WHERE seq > ? ORDER BY seq", (seq_hw,)
+            f"SELECT {_ROW_COLS}, note, row_sig, file FROM segments WHERE seq > ? ORDER BY seq",
+            (seq_hw,),
         ).fetchall()
         ops = self._db.execute(
             "SELECT op_no, kind, batch_no, first_seq, last_seq, root, batch_sig, gap_to_ms,"
@@ -436,7 +455,7 @@ class Logbook:
 
 
 def _segment_json(s: tuple) -> str:
-    seq, start, dur, flag, sha, k2a, sig, file = s
+    seq, start, dur, flag, sha, k2a, note, sig, file = s
     return json.dumps(
         {
             "type": "segment",
@@ -446,6 +465,7 @@ def _segment_json(s: tuple) -> str:
             "event_flag": flag,
             "sha256": sha,
             "k2a": k2a,
+            "note": note.hex(),
             "row_sig": sig.hex(),
             "file": file,
         }

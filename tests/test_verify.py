@@ -22,6 +22,7 @@ from server_helpers import (
     ffmpeg,
     flip,
     kinds,
+    notes,
     rand_hex,
     record_like_edge,
     register,
@@ -69,7 +70,9 @@ def sealed_and_backed_up(store, cam=CAM, seed=1, start_ms=1_700_000_000_000):
     register(store, cam)
     seal(store, cam, 1, rs, sig, block=2)
     store.put_camera_key(cam, PUB)
-    store.put_backup_batch(cam, 1, "0x" + root_of(cam, rs).hex(), sig, rs, row_sigs(cam, rs))
+    store.put_backup_batch(
+        cam, 1, "0x" + root_of(cam, rs).hex(), sig, rs, notes(rs), row_sigs(cam, rs)
+    )
     return rs, rng
 
 
@@ -153,23 +156,26 @@ def evidence(**kw) -> verify.Evidence:
     rng = random.Random(7)
     rs = rows(3, 1_700_000_000_000, rng)
     cb = bytes.fromhex(CAM[2:])
-    sig = record.sign_batch(KEY, DEP, cb, 1, record.merkle_root([record.leaf(cb, r) for r in rs]))
+    root = record.merkle_root([record.leaf(cb, r) for r in rs])
+    sig = record.sign_batch(KEY, DEP, cb, 1, root, notes(rs))
     base = dict(
         camera=CAM,
         row=rs[1],
         chain_row=rs[1],
         batch=verify.Batch(
             1,
-            "0x" + record.merkle_root([record.leaf(cb, r) for r in rs]).hex(),
+            "0x" + root.hex(),
             "0x" + record.sig_hash(sig).hex(),
             rs[-1].end_ms // 1000 + 5,
             rs,
+            notes(rs),
         ),
         pq_key_hash="0x" + record.pq_key_hash(PUB).hex(),
         pq_public=PUB,
         batch_sig=sig,
         backup_row=rs[1],
-        row_sig=record.sign_row(KEY, DEP, cb, rs[1]),
+        row_sig=record.sign_row(KEY, DEP, cb, rs[1], notes(rs)[1]),
+        note=notes(rs)[1],
     )
     return verify.Evidence(**{**base, **kw})
 
@@ -190,7 +196,7 @@ def test_seal_with_invalid_camera_signature_warns():
     other = record.new_key()
     ev = evidence()
     forged = record.sign_batch(
-        other, DEP, bytes.fromhex(CAM[2:]), 1, bytes.fromhex(ev.batch.root[2:])
+        other, DEP, bytes.fromhex(CAM[2:]), 1, bytes.fromhex(ev.batch.root[2:]), ev.batch.notes
     )
     t, sig, notes = verify.trust(evidence(batch_sig=forged), DEP)
     assert (t, sig) == ("unknown", "invalid") and "TAMPER" in notes[0]
@@ -200,6 +206,17 @@ def test_seal_with_invalid_camera_signature_warns():
     # a valid camera signature that is not the one the chain committed to (forged seal)
     bad = replace(ev.batch, pq_sig_hash="0x" + "cd" * 32)
     assert verify.trust(evidence(batch=bad), DEP)[:2] == ("unknown", "invalid")
+
+
+def test_a_changed_or_missing_note_is_never_sealed_or_signed():
+    ev = evidence()
+    changed = bytes([ev.note[0] ^ 1]) + ev.note[1:]
+    for n in (changed, None, b""):  # one row's note, in the batch and as the row's own
+        batch = replace(ev.batch, notes=[ev.batch.notes[0], n, ev.batch.notes[2]])
+        t, sig, said = verify.trust(evidence(batch=batch, note=n), DEP)
+        assert (t, sig) == ("unknown", "invalid") and "TAMPER" in said[0], n
+        t, sig, said = verify.trust(evidence(chain_row=None, batch=None, note=n), DEP)
+        assert (t, sig) == (("unknown", "missing") if n is None else ("unknown", "invalid")), n
 
 
 def test_trust_merkle_failure_is_not_sealed():
@@ -460,7 +477,9 @@ def test_camera_day_decides_in_under_10_s(shop, store, tmp_path):
     sig = sign_batch(CAM, 1, rs)
     seal(store, CAM, 1, rs, sig, block=2)
     store.put_camera_key(CAM, PUB)
-    store.put_backup_batch(CAM, 1, "0x" + root_of(CAM, rs).hex(), sig, rs, row_sigs(CAM, rs))
+    store.put_backup_batch(
+        CAM, 1, "0x" + root_of(CAM, rs).hex(), sig, rs, notes(rs), row_sigs(CAM, rs)
+    )
     left, n = 8640 - len(rs), 0
     while left:
         more = rows(min(360, left), rs[-1].end_ms + 10_000 * (8640 - len(rs) - left), rng,
