@@ -2,6 +2,7 @@
 
 Read this whole file before working on the hash search. Nothing loads it automatically.
 Status (2026-12-24): first trial done, rules revised after it and after an independent review (section 11). **The full run starts only when the user says so, in a new conversation. How to run it: section 10.**
+Status (2026-12-27): steps 1 to 3 are done and no design passed step 3. One new final test, step 4, is fixed in section 12.
 
 ## 1. The project in short
 
@@ -16,7 +17,7 @@ Read also: `k2a/hash_v3.py`, `k2a/hash_v2.py`, `experiments/harness.py`, `experi
 
 ## 2. Hard rules for everyone who works on this
 
-- The search consists of `experiments/search_select.py`, `experiments/search_prepare.py`, `experiments/search.py`, `experiments/search_run.sh`, `tests/test_search_prepare.py`, `tests/test_search.py` and the two `search_step*_manifest.csv` files. Do not change any other file, and never change the manifests. Never touch `experiments/*.csv`, `k2a/`, `server/`, `edge/`, `contracts/`.
+- The search consists of `experiments/search_select.py`, `experiments/search_prepare.py`, `experiments/search.py`, `experiments/search_run.sh`, `tests/test_search_prepare.py`, `tests/test_search.py` and the two `search_step*_manifest.csv` files, and for step 4 of `experiments/search_select4.py`, `tests/test_search_select4.py`, `search_step4_dropped.csv` and `search_step4_manifest.csv`. Do not change any other file, and never change the manifests. Never touch `experiments/*.csv`, `k2a/`, `server/`, `edge/`, `contracts/`.
 - No git commits, no installs, no camera, no dev stack.
 - Everything generated goes under `experiments/.cache/search/` or `experiments/.cache/search_stepN/` (gitignored). Never delete other folders in `.cache/`.
 - Use the project environment without syncing: `uv run --no-sync python ...`.
@@ -195,3 +196,30 @@ To be stated in the paper. Changed after 3 of 58 batches had been seen, all on d
 | Edit limits fitted jointly; the second statistic always spans about 1.25 s | Designs with one and two statistics were not treated equally |
 | Size classes | Larger hashes have an advantage |
 | Room to spare when limits are set (70 % of same-video matches, 2 points on copies); step 3 stays strict | The rehearsal: designs exactly on the bar fail a strict final test by chance |
+
+## 12. Step 4: one new final test, without double videos
+
+Written on 2026-12-27, after step 3 and before any clip of step 4 was opened (only their durations were read).
+
+**Why.** Step 3's verdict is "no candidate passes: today's hash stays", and it stands. All three designs failed one rule, "zero different-video matches". Afterwards every one of those matches, for all five hashes, was traced to one pair of files with the same footage: `Arrest009_x264.mp4` and `Shooting015_x264.mp4`. The set was never checked for double videos. Also found afterwards: step 3's `Robbery139` looks like the same recording as step 1's `Robbery003`, with another crop. Step 4 asks the same question again on clips that are checked first.
+
+**Rules, fixed now:**
+
+1. **Clips**: every clip of `videos/` that is in no earlier list and lasts at least 20.5 s (133 clips), minus those dropped by rule 3. No random choice and no quotas. The set is unbalanced: Robbery 58, RoadAccidents 41, Burglary 17, Stealing 12, five other categories 1 each.
+2. **Finder** (`search_select4.py pairs`): the first 65 s of each clip (the test uses at most the first six segments), 2 frames per second, 32x32 gray, mean correlation of the pictures over 5 s at any time offset. A frame with a standard deviation under 3 gray levels counts as like nothing. Each new clip is compared with every other new clip and with all 800 used clips. **Every pair at 0.88 or more is viewed.** No K2A hash and no pHash is used, so the check cannot favour a hash. On the 800 used clips the finder puts the known double first (1.00) and gives `Robbery003` / `Robbery139` 0.89.
+3. **A clip is dropped only if** the pictures show the same footage for at least 5 s (a shared opening counts), or the same place from the same camera. New against used: the new clip goes. New against new: the first by category and file name stays. Two readers judge the pictures apart from each other.
+4. **Lookalikes stay in**: different places that look similar, black or plain screens, and every case that is still unclear after a second look. Dropping them would make the test easier.
+5. **Designs, limits and pass rules** are those of step 3 (section 7): `step3_designs.txt` and the limits in step 2's `ranking.csv`. `search.py` and `search_prepare.py` stay frozen.
+6. **Run once. The program's verdict is final**, also if a missed double turns up later. If no candidate passes, today's hash stays. Both final tests are reported, step 3's failure included.
+7. Fewer than 100 clips left after the check: stop and ask the user.
+
+**To state with the result**: fewer clips than step 3 and mostly from three categories, so zero wrong matches is weaker evidence; the finder can miss a very different crop and anything after 65 s; it is a second final test after a failed one; no long enough unused clip is left for a third.
+
+| Command, in this order | What |
+|---|---|
+| `uv run --no-sync python experiments/search_select4.py pairs` | Pair list and pictures in `experiments/.cache/search_step4/screen/`. The pairs judged to be the same go into `same.csv` there (pair, reason) |
+| `uv run --no-sync python experiments/search_select4.py write` | `search_step4_dropped.csv` and `search_step4_manifest.csv`, never replaced |
+| `experiments/search_run.sh prepare 4` | Frames, about 18 GB |
+| `experiments/search_run.sh start 4`, then `rank 4` | `verdict.csv` |
+
+As after step 3, a winner still has to go through `server/verify.py` before any system change.

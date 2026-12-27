@@ -1,9 +1,9 @@
 #!/bin/sh
-# Runs the hash search in the background (experiments/SEARCH_PLAN.md, section 10).
-#   search_run.sh prepare 2|3    make the frames of step 2 or 3
-#   search_run.sh start 1|2|3    check the data, then start or resume a step
-#   search_run.sh status 1|2|3   service state, last log lines, progress
-#   search_run.sh rank 1|2|3     results of a finished step, and the designs of the next one
+# Runs the hash search in the background (experiments/SEARCH_PLAN.md, sections 10 and 12).
+#   search_run.sh prepare 2|3|4  make the frames of step 2, 3 or 4
+#   search_run.sh start 1|2|3|4  check the data, then start or resume a step
+#   search_run.sh status 1|2|3|4 service state, last log lines, progress
+#   search_run.sh rank 1|2|3|4   results of a finished step, and the designs of the next one
 #   search_run.sh stop           stop; only the batches in progress are lost
 # The service is capped at 2 GB, has the lowest priority and keeps the laptop from suspending.
 # WORKERS (default 2) and BASE (folder of step 1, for rehearsals) can be set.
@@ -13,7 +13,7 @@ base=$(realpath "${BASE:-experiments/.cache/search}")
 step=${2:-}
 case "${1:-}:$step" in
 stop:*) ;;
-prepare:[23] | start:[123] | status:[123] | rank:[123]) ;;
+prepare:[234] | start:[1234] | status:[1234] | rank:[1234]) ;;
 *) sed -n '2,8s/^# //p' "$0"; exit 2 ;;
 esac
 dir=$base
@@ -21,7 +21,7 @@ set -- "$1"
 search="uv run --no-sync python -B experiments/search.py"
 case "$step" in
 2) dir=${base}_step2; set -- "$1" --designs "$base/results/step2_designs.txt" ;;
-3) dir=${base}_step3; set -- "$1" --designs "${base}_step2/results/step3_designs.txt" \
+[34]) dir=${base}_step$step; set -- "$1" --designs "${base}_step2/results/step3_designs.txt" \
     --limits "${base}_step2/results/ranking.csv" ;;
 esac
 command=$1
