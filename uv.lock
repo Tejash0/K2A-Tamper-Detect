@@ -1194,6 +1194,8 @@ dependencies = [
     { name = "eth-hash", extra = ["pycryptodome"] },
     { name = "numpy" },
     { name = "opencv-python-headless" },
+    { name = "pillow" },
+    { name = "scipy" },
 ]
 
 [package.optional-dependencies]
@@ -1204,7 +1206,6 @@ edge = [
 exp = [
     { name = "imagehash" },
     { name = "matplotlib" },
-    { name = "pillow" },
 ]
 server = [
     { name = "fastapi" },
@@ -1232,8 +1233,9 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.2" },
     { name = "onnxruntime", marker = "extra == 'edge'", specifier = ">=1.32" },
     { name = "opencv-python-headless", specifier = ">=5.0" },
-    { name = "pillow", marker = "extra == 'exp'", specifier = ">=11" },
+    { name = "pillow", specifier = ">=11" },
     { name = "python-multipart", marker = "extra == 'server'", specifier = ">=0.0.20" },
+    { name = "scipy", specifier = ">=1.15" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.50" },
     { name = "web3", marker = "extra == 'edge'", specifier = ">=8" },
     { name = "web3", marker = "extra == 'server'", specifier = ">=8" },

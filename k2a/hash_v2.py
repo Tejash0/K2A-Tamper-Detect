@@ -83,24 +83,26 @@ def _us(seconds: float) -> int:
     return round(seconds * 1_000_000)
 
 
-def buckets(pts: Iterable[float], bits: Iterable[int], t0: float) -> tuple[list[int], list[int]]:
+def buckets(
+    pts: Iterable[float], bits: Iterable[int], t0: float, width: int = 32
+) -> tuple[list[int], list[int]]:
     """Fold per-frame bits into BUCKETS words by time since t0.
 
     Frame with time t belongs to bucket floor((t - t0) / BUCKET_S); frames
     outside [t0, t0 + SEGMENT_S) are ignored. Each output bit is 1 when at
     least half the bucket's frames have it set. An empty bucket is 0 with a
     count of 0, which callers must treat as "no data", not as a dark scene.
-    Returns (words, frame_counts).
+    width: bits per frame. Returns (words, frame_counts).
     """
     t = np.array([_us(x) for x in pts], dtype=np.int64)
     b = np.array(list(bits), dtype=np.uint64)
     if t.shape != b.shape:
         raise ValueError("pts and bits differ in length")
-    shifts = np.arange(32, dtype=np.uint64)
+    shifts = np.arange(width, dtype=np.uint64)
     k = (t - _us(t0)) // _us(BUCKET_S)
     keep = (k >= 0) & (k < BUCKETS)
     k, matrix = k[keep], ((b[keep, None] >> shifts) & np.uint64(1)).astype(np.int64)
-    ones = np.zeros((BUCKETS, 32), dtype=np.int64)
+    ones = np.zeros((BUCKETS, width), dtype=np.int64)
     np.add.at(ones, k, matrix)
     counts = np.bincount(k, minlength=BUCKETS)
     set_bits = (2 * ones >= counts[:, None]) & (counts[:, None] > 0)

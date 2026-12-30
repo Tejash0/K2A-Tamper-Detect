@@ -1,4 +1,4 @@
-"""The single video decoder for K2A v2: timestamped 32x32 grayscale frames.
+"""The single video decoder: timestamped small grayscale frames.
 
 PyAV is used instead of OpenCV because v2 buckets frames by presentation time,
 and OpenCV's position properties are unreliable for variable-frame-rate files.
@@ -18,8 +18,8 @@ class VideoError(ValueError):
     """The file cannot be decoded into timestamped frames."""
 
 
-def iter_frames(path: str) -> Iterator[tuple[float, np.ndarray]]:
-    """Yield (pts_seconds, gray 32x32 uint8) for every decoded frame, in order."""
+def iter_frames(path: str, size: int = SIZE) -> Iterator[tuple[float, np.ndarray]]:
+    """Yield (pts_seconds, gray size x size uint8) for every decoded frame, in order."""
     try:
         container = av.open(path)
     except av.FFmpegError as e:
@@ -38,6 +38,6 @@ def iter_frames(path: str) -> Iterator[tuple[float, np.ndarray]]:
                 if frame.width * frame.height > MAX_PIXELS:
                     raise VideoError(f"frame size above 8K in {path}")
                 luma = frame.to_ndarray(format="gray")
-                yield frame.time, cv2.resize(luma, (SIZE, SIZE), interpolation=cv2.INTER_AREA)
+                yield frame.time, cv2.resize(luma, (size, size), interpolation=cv2.INTER_AREA)
         except av.FFmpegError as e:
             raise VideoError(f"decode failed in {path}: {e}") from e

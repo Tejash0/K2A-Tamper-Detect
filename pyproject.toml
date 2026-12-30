@@ -7,13 +7,15 @@ dependencies = [
     "numpy>=2.2",
     "opencv-python-headless>=5.0",
     "av>=19.1",
+    "pillow>=11",
+    "scipy>=1.15",
     "cryptography>=51",
     "eth-abi>=5",
     "eth-hash[pycryptodome]>=0.7",
 ]
 
 [project.optional-dependencies]
-exp = ["imagehash>=4.3", "matplotlib>=3.10", "pillow>=11"]
+exp = ["imagehash>=4.3", "matplotlib>=3.10"]
 edge = ["web3>=8", "onnxruntime>=1.32"]
 server = ["web3>=8", "fastapi>=0.160", "uvicorn>=0.50", "python-multipart>=0.0.20"]
 
