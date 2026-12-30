@@ -2,7 +2,8 @@
 
 Read this whole file before working on the hash search. Nothing loads it automatically.
 Status (2026-12-24): first trial done, rules revised after it and after an independent review (section 11). **The full run starts only when the user says so, in a new conversation. How to run it: section 10.**
-Status (2026-12-27): steps 1 to 3 are done and no design passed step 3. One new final test, step 4, is fixed in section 12.
+Status (2026-12-27, midday): steps 1 to 3 are done and no design passed step 3. One new final test, step 4, is fixed in section 12.
+**Status (2026-12-27, evening): the search is finished. All three designs passed step 4. Results, both final tests: `search_results.md`. The system still uses today's hash; the winner has not been through `server/verify.py`. The two status lines above are history.**
 
 ## 1. The project in short
 
@@ -223,3 +224,5 @@ Written on 2026-12-27, after step 3 and before any clip of step 4 was opened (on
 | `experiments/search_run.sh start 4`, then `rank 4` | `verdict.csv` |
 
 As after step 3, a winner still has to go through `server/verify.py` before any system change.
+
+**Result (2026-12-27):** run once, on 127 clips after dropping 6 doubles. All three designs pass all five rules (`search_results.md`).
