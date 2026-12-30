@@ -82,3 +82,7 @@ The hash is 64 bytes per 10 s; the signed row, the Merkle leaf and the contract 
 
 `phash_verify.py`, its test and `phash_flicker.py` need the verifier as it was then: run them from the tag `k2a-v3-final`.
 Again, there: `uv run python experiments/phash_verify.py --set exam --report` (reads the finished results in `.cache/phash_verify/`). Every verdict, practice included, is also in `results_phash_verify.csv`; there `k2a` is today's hash and `phash` is pHash with the weighted vote.
+
+## The system on branch `phash-vote`
+
+Since 2026-12-30 the camera, the signed row and the verifier use this hash. `system_verify.py` ran them on the exam's own video files, with every segment hashed again by the camera's code. Verdict, named segment, right camera and wrong place were the same as in the exam in all 863 development and 4,140 exam uploads. This shows that the switch changed nothing; it is not a new exam.
