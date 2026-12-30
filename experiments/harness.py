@@ -42,7 +42,7 @@ Cache:  experiments/.cache/roc_v2/; delete it to start from scratch. Every key h
         and tools() (full ffmpeg -version, libx264 build, overlay font file); per-file tracks:
         + hash_code() and the baseline functions; v3 digests (track_v3/): + v3_code() and
         track_v3; exports: + tools(), hash_code(), SEGMENTS and make_exports.py,
-        edge/segments.py, k2a/record.py, k2a/hash_v3.py.
+        edge/segments.py, k2a/record.py, k2a/phash.py.
 """
 
 import argparse
@@ -73,8 +73,8 @@ from make_exports import CONDITIONS, EDGE_CUT, LOWLIGHT_HARSH, LOWLIGHT_MODERATE
 from PIL import Image
 from v2_precheck import track as precheck_track  # clip darkness exactly as the pre-check ranks it
 
-from edge.segments import describe
-from k2a import hash_v1
+from edge.segments import HASH_TAG, describe
+from k2a import hash_v1, phash
 from k2a import hash_v2 as h
 from k2a import hash_v3 as h3
 from k2a.video import iter_frames
@@ -434,7 +434,7 @@ def samecam_clip(src: str) -> list[tuple]:
 def exports(src: str) -> str:
     """Folder of the Stage 2 exports of the clip's first SEGMENTS segments (cached)."""
     # keyed on the code too: changed exports, ground truth, camera id or row hashes are rebuilt
-    files = (me.__file__, inspect.getsourcefile(describe), me.record.__file__, h3.__file__)
+    files = (me.__file__, inspect.getsourcefile(describe), me.record.__file__, phash.__file__)
     code = (*map(_sha, files), hash_code(), str(SEGMENTS), inspect.getsource(exports))
     out = os.path.join(CACHE, "exports", _key(_sha(src), *tools(), *code))
     if not os.path.isdir(out):
@@ -601,7 +601,8 @@ def provenance(clips: list[dict], args: argparse.Namespace) -> dict:
         cases = json.load(f)["cases"]
     fixture = [c["clip"] for c in cases] + [p[0] for c in cases for p in c["upload"] if len(p) == 3]
     fixture = [] if args.hashes_only else fixture
-    hash_srcs = (hash_v1.__file__, h.__file__, h3.__file__, inspect.getsourcefile(iter_frames))
+    mods = (hash_v1, h, h3, phash)
+    hash_srcs = (*(m.__file__ for m in mods), inspect.getsourcefile(iter_frames))
     return {
         "git_commit": git("rev-parse", "HEAD"),
         "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
@@ -624,7 +625,7 @@ def provenance(clips: list[dict], args: argparse.Namespace) -> dict:
         "packages": packages(),
         "python": sys.version,
         "match_bits": verify.MATCH_BITS,
-        "variant": h3.DEFAULT_VARIANT,
+        "variant": HASH_TAG,
     }
 
 

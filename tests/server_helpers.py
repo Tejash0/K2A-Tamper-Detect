@@ -5,7 +5,7 @@ import random
 import subprocess
 
 from edge.segments import describe
-from k2a import hash_v2, record
+from k2a import hash_v2, phash, record
 from server import verify
 
 DEP = record.Deployment.of(31337, "0x" + "11" * 20)
@@ -21,17 +21,31 @@ def rand_hex(rng: random.Random) -> str:
     return "0x" + rng.getrandbits(256).to_bytes(32, "big").hex()
 
 
+def rand_k2a(rng: random.Random) -> str:
+    return "0x" + rng.randbytes(phash.BYTES).hex()
+
+
 def flip(h: str, bits: int, rng: random.Random) -> str:
-    """h with `bits` distinct random bits flipped."""
+    """The perceptual hash h with `bits` distinct random bits flipped."""
     v = int(h, 16)
-    for b in rng.sample(range(256), bits):
+    for b in rng.sample(range(8 * phash.BYTES), bits):
         v ^= 1 << b
-    return "0x" + v.to_bytes(32, "big").hex()
+    return "0x" + v.to_bytes(phash.BYTES, "big").hex()
+
+
+FULL = 15  # what a differing bit counts when all of the copy's frames agree on it
+MOST = verify.MATCH_BITS // FULL  # differing bits per 10 s that still match in such a copy
+
+
+def off(ws: list[int], bits: int, at: int = 0) -> list[int]:
+    """Bucket words with `bits` bits flipped, spread evenly over the buckets, from bit `at` on."""
+    n = len(ws)
+    return [w ^ sum(1 << (at + j) for j in range(-(-(bits - k) // n))) for k, w in enumerate(ws)]
 
 
 def rows(n: int, start_ms: int, rng: random.Random, first_seq: int = 1) -> list[record.Row]:
     return [
-        record.Row(first_seq + i, start_ms + i * 10_000, 10_000, 1, rand_hex(rng), rand_hex(rng))
+        record.Row(first_seq + i, start_ms + i * 10_000, 10_000, 1, rand_hex(rng), rand_k2a(rng))
         for i in range(n)
     ]
 
@@ -141,7 +155,7 @@ def cand(cam: str, seq: int, words: list[int], start_ms: int, duration_ms: int =
     """A candidate row for synthetic tests (8 bucket words, padded with zero words)."""
     w = (words + [0] * 8)[:8]
     sha = "0x" + f"{seq:064x}"
-    return verify.Candidate(cam, seq, hash_v2.digest(w), "chain", start_ms, duration_ms, sha, 0)
+    return verify.Candidate(cam, seq, phash.digest(w), "chain", start_ms, duration_ms, sha, 0)
 
 
 def assert_partition(d: verify.Decision, duration_s: float) -> None:

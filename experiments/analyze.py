@@ -47,6 +47,7 @@ from importlib.metadata import version
 import av
 import numpy as np
 
+from edge.segments import HASH_TAG
 from k2a import hash_v3
 from server import verify
 
@@ -353,8 +354,8 @@ def verifier_settings(prov: dict | None, path: str) -> str:
         return f"MATCH_BITS = {prov['match_bits']}, variant {prov['variant']} (recorded by the run)"
     why = "the run recorded none" if prov is None else "the run's record does not match this file"
     return (
-        f"MATCH_BITS = {verify.MATCH_BITS}, variant {hash_v3.DEFAULT_VARIANT} (server/verify.py"
-        f" and k2a/hash_v3.py at analysis time; {why})"
+        f"MATCH_BITS = {verify.MATCH_BITS}, variant {HASH_TAG} (server/verify.py"
+        f" and edge/segments.py at analysis time; {why})"
     )
 
 

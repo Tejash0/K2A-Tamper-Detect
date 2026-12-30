@@ -56,7 +56,7 @@ async function main() {
         durationMs: SEGMENT_MS,
         eventFlag: Math.floor(Math.random() * 3),
         sha256: randomHash(),
-        k2a: randomHash(),
+        k2a: [randomHash(), randomHash()] as [string, string],
       }));
       const tx = await v2.connect(submitter).sealBatch(cam, ++batchNo, rows, randomHash(), ethers.encodeBytes32String("k2a-edge/2.0.0"));
       gas = (await tx.wait())!.gasUsed; // the second rep overwrites the first

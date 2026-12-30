@@ -133,6 +133,7 @@ def test_backup_batch(client, store):
         {"seq": "1"},
         {"seq": True},
         {"sha256": "0x" + "AB" * 32},
+        {"k2a": "0x" + "ab" * 32},  # the 32-byte hash of an older version
         {"seq": 2**64},
         {"seq": 2**63},  # beyond SQLite's signed INTEGER
     ):

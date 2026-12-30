@@ -277,9 +277,9 @@
       "type": "bytes32"
      },
      {
-      "internalType": "bytes32",
+      "internalType": "bytes32[2]",
       "name": "k2a",
-      "type": "bytes32"
+      "type": "bytes32[2]"
      }
     ],
     "indexed": false,
@@ -559,9 +559,9 @@
       "type": "bytes32"
      },
      {
-      "internalType": "bytes32",
+      "internalType": "bytes32[2]",
       "name": "k2a",
-      "type": "bytes32"
+      "type": "bytes32[2]"
      }
     ],
     "internalType": "struct EvidenceLogV2.Row",
@@ -643,9 +643,9 @@
       "type": "bytes32"
      },
      {
-      "internalType": "bytes32",
+      "internalType": "bytes32[2]",
       "name": "k2a",
-      "type": "bytes32"
+      "type": "bytes32[2]"
      }
     ],
     "internalType": "struct EvidenceLogV2.Row[]",
@@ -726,9 +726,9 @@
       "type": "bytes32"
      },
      {
-      "internalType": "bytes32",
+      "internalType": "bytes32[2]",
       "name": "k2a",
-      "type": "bytes32"
+      "type": "bytes32[2]"
      }
     ],
     "internalType": "struct EvidenceLogV2.Row",

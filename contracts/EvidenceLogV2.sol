@@ -14,7 +14,7 @@ contract EvidenceLogV2 {
         uint32 durationMs;
         uint8 eventFlag;
         bytes32 sha256;
-        bytes32 k2a;
+        bytes32[2] k2a; // the 64-byte perceptual hash
     }
 
     struct Camera {

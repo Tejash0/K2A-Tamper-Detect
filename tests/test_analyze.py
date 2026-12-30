@@ -169,7 +169,7 @@ def test_sections_read_the_companion_files(tmp_path):
     assert "Every upload is footage" not in text  # a listed upload may hold another clip
     assert "valid seal" in text
     # no provenance: the verifier settings are the code's at analysis time, and say so
-    assert f"MATCH_BITS = {a.verify.MATCH_BITS}, variant {a.hash_v3.DEFAULT_VARIANT}" in text
+    assert f"MATCH_BITS = {a.verify.MATCH_BITS}, variant {a.HASH_TAG}" in text
     assert "at analysis time; the run recorded none" in text
     assert "Not run: no `results_v2_spans.csv`." in a.spans_section(main)
 
@@ -353,8 +353,8 @@ def test_a_record_that_does_not_match_its_csv_is_not_used(tmp_path, monkeypatch)
     text = toy_report(tmp_path, {("original", "phash"): PHASH}, companions=True, **stale)
     assert "**does not match the run's provenance record**" in text
     assert "**`results_v2.csv` does not match the run's record" in text
-    now = f"MATCH_BITS = {a.verify.MATCH_BITS}, variant {a.hash_v3.DEFAULT_VARIANT}"
-    assert text.count(f"{now} (server/verify.py and k2a/hash_v3.py at analysis time; the run's "
+    now = f"MATCH_BITS = {a.verify.MATCH_BITS}, variant {a.HASH_TAG}"
+    assert text.count(f"{now} (server/verify.py and edge/segments.py at analysis time; the run's "
                       "record does not match this file)") == 2  # fmt: skip
     assert "recorded by the run" not in text and "MATCH_BITS = 1," not in text.split("## Prov")[0]
     assert "c9.mp4" not in text  # the stale manifest does not feed the unranked list

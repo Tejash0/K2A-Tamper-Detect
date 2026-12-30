@@ -22,7 +22,7 @@ def rows(n: int) -> list[Row]:
             duration_ms=10_000,
             event_flag=i % 3,
             sha256="0x" + f"{i + 1:02x}" * 32,
-            k2a="0x" + f"{255 - i:02x}" * 32,
+            k2a="0x" + f"{255 - i:02x}" * 32 + f"{128 + i:02x}" * 32,
         )
         for i in range(n)
     ]
@@ -43,7 +43,7 @@ def vectors() -> dict:
                         "durationMs": r.duration_ms,
                         "eventFlag": r.event_flag,
                         "sha256": r.sha256,
-                        "k2a": r.k2a,
+                        "k2a": [r.k2a[:66], "0x" + r.k2a[66:]],  # bytes32[2]
                     }
                     for r in rs
                 ],

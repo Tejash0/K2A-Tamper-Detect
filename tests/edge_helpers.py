@@ -24,7 +24,7 @@ def add(lb, start_ms, n=1, dur=10_000):
     rows = []
     for i in range(n):
         h = f"{(start_ms // 1000 + i) % 255 + 1:02x}" * 32
-        rows.append(lb.append_segment(start_ms + i * dur, dur, 0, "0x" + h, "0x" + h, f"f{i}"))
+        rows.append(lb.append_segment(start_ms + i * dur, dur, 0, "0x" + h, "0x" + 2 * h, f"f{i}"))
     return rows
 
 

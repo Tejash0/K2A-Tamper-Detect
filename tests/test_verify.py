@@ -15,7 +15,9 @@ from conftest import clip_path
 from server_helpers import (
     DEP,
     ENC,
+    FULL,
     KEY,
+    MOST,
     PUB,
     assert_partition,
     cam_hex,
@@ -23,6 +25,7 @@ from server_helpers import (
     flip,
     kinds,
     rand_hex,
+    rand_k2a,
     record_like_edge,
     register,
     root_of,
@@ -32,7 +35,8 @@ from server_helpers import (
     sign_batch,
 )
 
-from k2a import hash_v2, hash_v3, record, video
+from edge.segments import describe
+from k2a import hash_v2, phash, record, video
 from server import verify
 from server.api import verify_upload
 from server.store import Store
@@ -53,7 +57,7 @@ def run(store, sha, digest, cam=None, from_ms=None, to_ms=None) -> dict:
 
     The upload's track is one frame per bucket whose bits are the digest's words.
     """
-    pts, bits = [k * hash_v2.BUCKET_S for k in range(hash_v2.BUCKETS)], hash_v2.words_of(digest)
+    pts, bits = [k * hash_v2.BUCKET_S for k in range(hash_v2.BUCKETS)], phash.words_of(digest)
     info = verify.FileInfo(sha, 8, 10.0, digest, pts, bits)
     exact = store.by_sha(sha)
     cands = None if exact else store.candidates(cam, from_ms, to_ms)
@@ -87,30 +91,30 @@ def test_exact_match_is_sealed_with_valid_signature(store):
 
 def test_content_match_within_threshold(store):
     rs, rng = sealed_and_backed_up(store)
-    out = run(store, rand_hex(rng), flip(rs[1].k2a, verify.MATCH_BITS, rng))  # a tie matches
+    out = run(store, rand_hex(rng), flip(rs[1].k2a, MOST, rng))
     assert out["verdict"] == "content_match"
-    assert out["match"]["seq"] == 2 and out["match"]["distance"] == verify.MATCH_BITS
+    assert out["match"]["seq"] == 2 and out["match"]["distance"] == MOST * FULL
     assert out["trust"] == "sealed" and out["pq_signature"] == "valid"
     assert out["candidates_checked"] == 4  # chain rows; their backup copies do not count
 
 
 def test_no_match_beyond_threshold(store):
     rs, rng = sealed_and_backed_up(store)
-    out = run(store, rand_hex(rng), flip(rs[1].k2a, verify.MATCH_BITS + 1, rng))
+    out = run(store, rand_hex(rng), flip(rs[1].k2a, MOST + 1, rng))
     assert out["verdict"] == "no_match" and out["match"] is None
     assert out["trust"] == "unknown"
-    assert run(store, rand_hex(rng), rand_hex(rng))["verdict"] == "no_match"
+    assert run(store, rand_hex(rng), rand_k2a(rng))["verdict"] == "no_match"
 
 
 def test_empty_store_is_no_match(store):
     rng = random.Random(9)
-    out = run(store, rand_hex(rng), rand_hex(rng))
+    out = run(store, rand_hex(rng), rand_k2a(rng))
     assert out["verdict"] == "no_match" and out["candidates_checked"] == 0
 
 
 def test_two_close_segments_are_ambiguous(store):
     rng = random.Random(3)
-    base = rand_hex(rng)
+    base = rand_k2a(rng)
     rs = rows(2, 1_700_000_000_000, rng)
     rs = [replace(rs[0], k2a=base), replace(rs[1], k2a=flip(base, 2, rng))]
     register(store, CAM)
@@ -135,7 +139,7 @@ def test_hints_filter_candidates(store):
     twin = [replace(r, sha256=rand_hex(rng)) for r in rs]  # same picture on another camera
     register(store, OTHER, block=3)
     seal(store, OTHER, 1, twin, sign_batch(OTHER, 1, twin), block=4)
-    probe = flip(rs[0].k2a, verify.MATCH_BITS, rng)
+    probe = flip(rs[0].k2a, MOST, rng)
     assert run(store, rand_hex(rng), probe)["verdict"] == "ambiguous"
     by_cam = run(store, rand_hex(rng), probe, cam=OTHER)
     assert by_cam["verdict"] == "content_match" and by_cam["match"]["camera"] == OTHER
@@ -265,7 +269,7 @@ def test_inspect_is_bounded(tmp_path, monkeypatch):
     long = verify.inspect(path)
     assert long.frames == 150 and long.duration_s == pytest.approx(15.0)  # the whole upload
     assert len(long.pts) == 150 and not long.truncated
-    assert long.digest == hash_v3.segment_digest(path)[0]  # digest: first 10 s, as recorded
+    assert long.digest == describe(path, None, 100.0).k2a  # digest: first 10 s, as recorded
     monkeypatch.setattr(verify, "MAX_TRACK_S", 10.0)
     capped = verify.inspect(path)
     assert capped.frames == 100 and capped.truncated  # longer uploads: only the start
@@ -285,25 +289,25 @@ def test_inspect_is_bounded(tmp_path, monkeypatch):
 # --- the matcher --------------------------------------------------------------------------
 
 
-def test_track_buckets_equal_hash_v2():
+def test_track_buckets_equal_the_recorded_ones():
     rng = np.random.default_rng(3)
     pts = sorted(rng.uniform(0, 30, 400).tolist())
-    bits = rng.integers(0, 2**32, 400).tolist()
+    bits = rng.integers(0, 2**64, 400, dtype=np.uint64).tolist()
     tr = verify._Track(pts, bits)
     for t0 in (pts[0], pts[17], 3.7, 12.345):
         starts = round(t0 * 1e6) + verify.BUCKET_US * np.arange(8)
         words, counts = tr.words(starts)
-        assert (words.tolist(), counts.tolist()) == hash_v2.buckets(pts, bits, t0)
+        assert (words.tolist(), counts.tolist()) == phash.buckets(pts, bits, t0)
 
 
 def test_runs_split_only_where_content_differs():
-    m, far, diff = verify.MATCH_BITS, verify.FAR_BITS, verify.DIFF_BITS
-    spread = [1] * (m + 1) + [0] * (7 - m)  # one bit over the threshold, spread out
+    m, far = verify.MATCH_BITS, verify.FAR_BITS
+    spread = [m // 8 + 1] * 8  # just over the threshold, spread out
     assert verify._runs(spread) == []  # no match, no split
-    assert verify._runs([1] * m + [0] * (8 - m)) == [(0, 7)]  # at the threshold
+    assert verify._runs([m // 8] * 8) == [(0, 7)]  # within the threshold
     assert verify._runs([0, 0, 0, far + 1, far + 1, 0, 0, 0]) == [(0, 2), (5, 7)]  # an edit inside
     assert verify._runs([0, 0, far, *[far + 1] * 5]) == [(0, 1)]  # far: straddles a cut
-    assert verify._runs([0, 0, 0, 0, diff, diff, diff]) == [(0, 3)]  # similar footage after a cut
+    assert verify._runs([10, 10, 10, 10, 80, 80, 80]) == [(0, 3)]  # similar footage after a cut
     assert verify._runs([0, 0]) == [(0, 1)] and verify._runs([0]) == []  # under 2 buckets
 
 
@@ -313,6 +317,7 @@ def test_too_short_is_no_match():
 
 
 STEP = 1 / 30  # the test recordings are 30 fps
+NEAR = 0.07  # two frames: how closely the hash places a copy
 SHOP = clip_path("Shoplifting", "Shoplifting003_x264.mp4")
 
 
@@ -341,15 +346,15 @@ def content(d: verify.Decision) -> list[verify.Span]:
     return [s for s in d.spans if s.type in ("matched", "partial")]
 
 
-def test_trimmed_copy_is_located_to_a_frame(shop):
+def test_trimmed_copy_is_located_to_two_frames(shop):
     d = shop("trim", "-ss", "3.7", "-i", "REC", *ENC, "-crf", "23")
     assert d.verdict == "content_match", d
     spans = content(d)
     assert [s.seq for s in spans] == [1, 2, 3, 4, 5, 6] and len(kinds(d)) == 6
-    assert spans[0].type == "partial" and spans[0].offset_s == pytest.approx(-3.7, abs=STEP)
+    assert spans[0].type == "partial" and spans[0].offset_s == pytest.approx(-3.7, abs=NEAR)
     for s in spans:
         lo, hi = s.offset_range_s
-        assert lo - STEP <= 10 * s.seq - 13.7 <= hi + STEP and hi - lo <= STEP  # a minute pins it
+        assert lo - STEP <= 10 * s.seq - 13.7 <= hi + STEP and hi - lo <= 5 * STEP
     assert all(s.type == "matched" for s in spans[1:])
 
 
@@ -359,7 +364,7 @@ def test_both_ends_trimmed(shop):
     spans = content(d)
     assert [s.seq for s in spans] == [1, 2, 3, 4, 5]
     assert (spans[0].type, spans[-1].type) == ("partial", "partial")
-    assert spans[0].offset_s == pytest.approx(-3.7, abs=STEP)
+    assert spans[0].offset_s == pytest.approx(-3.7, abs=NEAR)
     assert spans[-1].record_to_s <= 8.75  # 45 s ends at 48.7 of the recording, inside seq 5
 
 
@@ -393,10 +398,11 @@ def test_splice_from_another_source_is_a_foreign_span(shop):
     d = shop("splice2", "-i", "REC", *src, "-filter_complex", graph, "-map", "[o]", *ENC)
     assert d.verdict == "edited", d
     (alien,) = [s for s in d.spans if s.type == "foreign"]
-    assert (alien.upload_from_s, alien.upload_to_s) == pytest.approx((20, 30), abs=STEP)
-    assert any("10.0 s at upload" in n for n in d.notes)
+    assert (alien.upload_from_s, alien.upload_to_s) == pytest.approx((20, 30), abs=NEAR)
+    (n,) = [n for n in d.notes if "not in the recording" in n]
+    assert float(re.search(r"about ([0-9.]+) s", n).group(1)) == pytest.approx(10, abs=0.1)
     assert [s.seq for s in content(d)] == [1, 2, 3, 4, 5, 6]
-    assert all(s.offset_s == pytest.approx(10 * s.seq, abs=STEP) for s in content(d)[2:])
+    assert all(s.offset_s == pytest.approx(10 * s.seq, abs=NEAR) for s in content(d)[2:])
 
 
 def test_splice_from_the_same_camera_is_edited_never_matched(shop):
@@ -421,7 +427,7 @@ def test_splice_from_the_same_camera_is_edited_never_matched(shop):
     for s in late:  # the stated offset range holds the truth, to a frame, and is a few frames
         lo, hi = s.offset_range_s
         assert lo - STEP <= 10 * s.seq - 3 <= hi + STEP and lo <= s.offset_s <= hi
-        assert hi - lo <= 4 * STEP, s.offset_range_s
+        assert hi - lo <= 5 * STEP, s.offset_range_s
 
 
 def test_crf28_export_matches_every_segment(shop):

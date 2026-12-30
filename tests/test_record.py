@@ -16,7 +16,7 @@ def row(seq=1, **kw):
         duration_ms=10_000,
         event_flag=0,
         sha256="0x" + "ab" * 32,
-        k2a="0x" + "cd" * 32,
+        k2a="0x" + "cd" * 64,
     )
     return r.Row(**{**base, **kw})
 
@@ -59,13 +59,14 @@ def test_leaf_binds_camera_and_every_field():
         dict(duration_ms=9_999),
         dict(event_flag=2),
         dict(sha256="0x" + "ac" * 32),
-        dict(k2a="0x" + "ce" * 32),
+        dict(k2a="0x" + "ce" + "cd" * 63),
+        dict(k2a="0x" + "cd" * 63 + "ce"),
     ]:
         assert r.leaf(CAM, row(**change)) != base, change
 
 
 def test_zero_k2a_is_legal():
-    row(k2a="0x" + "00" * 32)  # a black segment can hash to zero; its SHA-256 never can
+    row(k2a="0x" + "00" * 64)  # a black segment can hash to zero; its SHA-256 never can
 
 
 @pytest.mark.parametrize(
@@ -76,6 +77,7 @@ def test_zero_k2a_is_legal():
         dict(event_flag=3),
         dict(sha256="0xAB" + "ab" * 31),
         dict(k2a="0x12"),
+        dict(k2a="0x" + "cd" * 32),  # the 32-byte hash of an older version
         dict(sha256="0x" + "00" * 32),
         dict(start_ms=2**64 - 5_000),
     ],

@@ -42,44 +42,37 @@ from typing import NamedTuple
 
 import numpy as np
 
-from k2a import hash_v2, hash_v3, record
+from k2a import hash_v2, phash, record
 from k2a.video import VideoError, iter_frames
 
-# Registered for K2A v3 norm.128.nb.plus (experiments/roc_v3_dev_registration.json, t = 2):
-# zero unrelated matches and FAR <= 0.1 % on dev and on 180 held-out clips; TPR 85-90 % for
-# benign re-encodes (experiments/roc_v3_heldout.md).
-MATCH_BITS = 2
-AMBIGUOUS_BITS = 2  # a rival this close to the best match makes the answer ambiguous
+# Distances are weighted: a differing bit counts 0 to 15, by how clearly the copy's frames agree
+# on it (_Track.weights). All settings were fixed on the 60 development clips and passed the exam
+# on 159 new ones (experiments/phash_verifier.md); they are the K2A v3 settings in proportion.
+MATCH_BITS = 161  # per 10 s; the largest limit without a match of different development clips
+AMBIGUOUS_BITS = 161  # a rival this close to the best match makes the answer ambiguous
 NEAR_BITS = MATCH_BITS + AMBIGUOUS_BITS  # rivals are kept up to here (the v0 margin)
-# Where a run may split: the margins keep their values from MATCH_BITS 12 (at 2 they would be 1
-# and 0, and one bit of re-encode noise would split a segment).
-FAR_BITS = 6  # one bucket this far off splits a run: the content changes there
-DIFF_BITS = 3  # so does a stretch of MIN_BUCKETS or more averaging this per bucket
-# Labelling a stretch altered or foreign says it was edited, so it needs clear evidence: well
-# beyond every benign copy on the dev clips (results_v3_dev.csv, CRF 23, CRF 28 and half size
-# of 2,466 segments, 19,728 buckets: no bucket over 9 bits, no 2 or more averaging over 5.5),
-# with room for unseen footage and alignment error. Unrelated footage: half its buckets are 15
-# or more bits off.
-CHANGED_BITS = 12  # one bucket over this differs from the recording ...
-CHANGED_RATE = 8  # ... and so do MIN_BUCKETS or more, each over DIFF_BITS, averaging this
+FAR_BITS = 109  # one bucket this far off splits a run: the content changes there
+DIFF_BITS = 55  # so does a stretch of MIN_BUCKETS or more averaging this per bucket
+# Labelling a stretch altered or foreign says it was edited, so it needs clear evidence: a third
+# more than the most any honest development copy was off.
+CHANGED_BITS = 219  # one bucket over this differs from the recording ...
+CHANGED_RATE = 185  # ... and so do MIN_BUCKETS or more, each over DIFF_BITS, averaging this
+NOISE_BITS = 10  # the typical weight of a differing bit, for the spread of a fit
 MIN_BUCKETS = 2  # 2.5 s: the shortest stretch that can match on its own
 OFFSET_STEP_US = 50_000  # plausible offsets are tried this far apart (4 % of a bucket)
 PICK_US = 100_000  # how far an offset may move from the best core fit to explain more buckets
 REFITS = 6  # at most this many shift searches per alignment, each from the last one's offset
-EVIDENCE_BITS = 8  # recorded bit changes a run must reproduce ...
-EVIDENCE_RATE = 4  # ... and per 8 buckets of it; see _conclusive
+EVIDENCE_BITS = 15  # recorded bit changes a run must reproduce ...
+EVIDENCE_RATE = 8  # ... and per 8 buckets of it; see _conclusive
 MAX_TRACK_S = 600.0  # the upload is compared up to 10 minutes from its earliest frame
 MAX_FRAMES = 300 * 600  # 300 fps over MAX_TRACK_S; more is not camera footage
 MAX_PTS_S = 2.0**32  # about 136 years; larger frame times are crafted, not recorded
 DECODE_S = 60.0  # wall-clock decode budget per upload; the rest is reported unresolved
-# shortcut: EVIDENCE_BITS and EVIDENCE_RATE were set on one clip with K2A v2 d and re-checked at v3
-# on the 60 dev clips only (see _conclusive); no held-out same-camera check yet.
 # shortcut: DECODE_S is wall-clock and checked between frames, so a loaded server examines less
 # (reported as unresolved); a pixel budget would make it deterministic.
 MAX_ROWS = 100_000  # different candidate rows per upload (about 11 camera-days)
-# shortcut: a candidate does not carry its batch's hash tag (sw_version), so rows of another hash
-# (v2d before K2A v3) would be compared as v3 and miss; the edge refuses a mixed logbook. Join the
-# tag in store.candidates if an archive ever holds both.
+# shortcut: a candidate does not carry its batch's hash tag (sw_version). record.Row refuses the
+# 32-byte hashes from before ph512; join the tag in store.candidates if another 64-byte one comes.
 # shortcut: the rows read are held in memory (about 0.5 KB each, 50 MB at MAX_ROWS); a word
 # index in SQLite would let the server seed without reading every candidate row.
 MAX_HITS = 4096  # recorded buckets per upload word; more hides rivals, so the search stops
@@ -96,10 +89,8 @@ PERCEPTUAL = (
 )
 
 BUCKET_US = round(hash_v2.BUCKET_S * 1_000_000)
-# shortcut: inspect gives frame_bits no reference frame; a motion variant needs reference_index.
-assert hash_v3.DEFAULT_VARIANT not in hash_v3.MOTION
-_BITS = [1 << i for i in range(32)]
-_SHIFTS = np.arange(32, dtype=np.uint64)
+_BITS = [1 << i for i in range(phash.BITS)]
+_SHIFTS = np.arange(phash.BITS, dtype=np.uint64)
 
 
 class NotVideo(ValueError):
@@ -172,7 +163,7 @@ class Span:
     record_to_s: float | None = None
     offset_s: float | None = None
     offset_range_s: tuple[float, float] | None = None
-    distance: int | None = None  # bits over the compared buckets
+    distance: int | None = None  # weighted, over the compared buckets; exact hit: differing bits
     buckets: int | None = None
     cand: Candidate | None = None  # the stored row, when the store holds it
 
@@ -194,7 +185,7 @@ class Place:
 @dataclass(frozen=True)
 class Decision:
     verdict: str  # exact | content_match | edited | ambiguous | inconclusive | no_match
-    match: tuple[Candidate, int | None] | None  # main segment, Hamming distance
+    match: tuple[Candidate, int | None] | None  # main segment, distance as in Span
     alternatives: list[tuple[Candidate, int | None]]
     checked: int
     notes: list[str]
@@ -213,7 +204,7 @@ def sha256_file(path: str) -> str:
 
 
 def inspect(path: str, sha: str | None = None, budget_s: float = DECODE_S) -> FileInfo:
-    """The upload's normalised frame track (K2A v3 per-frame bits, the system variant) and the
+    """The upload's normalised frame track (per-frame bits) and the
     digest of its first segment's span.
 
     Decoding is bounded for untrusted uploads: MAX_FRAMES frames and sane timestamps (else it
@@ -226,7 +217,7 @@ def inspect(path: str, sha: str | None = None, budget_s: float = DECODE_S) -> Fi
     more, lo, hi = False, MAX_PTS_S, -MAX_PTS_S
     deadline = time.monotonic() + budget_s
     try:
-        for t, gray in iter_frames(path):
+        for t, gray in iter_frames(path, phash.SIZE):
             if not -MAX_PTS_S < t < MAX_PTS_S:
                 raise VideoError(f"frame time {t} s is out of range")
             if len(pts) == MAX_FRAMES:
@@ -236,16 +227,16 @@ def inspect(path: str, sha: str | None = None, budget_s: float = DECODE_S) -> Fi
                 more = True  # past the compared span, or out of time
                 break
             pts.append(t)
-            bits.append(hash_v3.frame_bits(gray, None, hash_v3.DEFAULT_VARIANT))
+            bits.append(phash.frame_bits(gray))
     except VideoError:
         pts, bits = [], []
     tr = _Track(pts, bits)
     if not tr.n:
         return FileInfo(sha, 0, 0.0, None)
     norm = [int(x) / 1e6 for x in tr.t]
-    words, _ = hash_v2.buckets(norm, [int(b) for b in tr.b], norm[0])
+    words, _ = phash.buckets(norm, [int(b) for b in tr.b], norm[0])
     b = [int(x) for x in tr.b]
-    return FileInfo(sha, tr.n, tr.s(tr.end), hash_v2.digest(words), norm, b, more or tr.cut)
+    return FileInfo(sha, tr.n, tr.s(tr.end), phash.digest(words), norm, b, more or tr.cut)
 
 
 def decide(
@@ -257,14 +248,13 @@ def decide(
         for c in exact:
             if (c.camera, c.seq) not in seen:
                 seen.add((c.camera, c.seq))
-                dist = None if file.digest is None else hash_v2.hamming(file.digest, c.k2a)
+                dist = None if file.digest is None else phash.hamming(file.digest, c.k2a)
                 hits.append((c, dist))
         notes = []
         if hits[0][1]:
             notes.append(
                 f"identical bytes, but the recorded k2a differs by {hits[0][1]} bits from the"
-                f" recomputed K2A v3 {hash_v3.DEFAULT_VARIANT} one: the recorder used another"
-                " hash variant or version"
+                " recomputed one: the recorder used another hash version"
             )
         c, dist = hits[0]
         d = c.duration_ms / 1000
@@ -287,7 +277,7 @@ class _Track:
         raw = np.array(pts, dtype=float)
         ok = np.isfinite(raw) & (np.abs(raw) < MAX_PTS_S)  # direct callers too
         t = np.round(raw[ok] * 1_000_000).astype(np.int64)
-        b = np.array([int(x) & 0xFFFFFFFF for x in bits], dtype=np.uint64)[ok]
+        b = np.array([int(x) for x in bits], dtype=np.uint64)[ok]
         order = np.argsort(t, kind="stable")
         t, b = t[order], b[order]
         first = np.ones(len(t), dtype=bool)
@@ -307,7 +297,7 @@ class _Track:
         self.full_end = max(self.end, min(int(last + self.step), self.start + 2 * cap))
         self.cut |= len(t) > 0 and int(t[-1] + self.step) > self.end
         ones = ((b[:, None] >> _SHIFTS) & np.uint64(1)).astype(np.int32)
-        self.cum = np.zeros((len(b) + 1, 32), dtype=np.int32)
+        self.cum = np.zeros((len(b) + 1, phash.BITS), dtype=np.int32)
         np.cumsum(ones, axis=0, out=self.cum[1:])
 
     def words(self, starts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -317,6 +307,17 @@ class _Track:
         n = hi - lo
         set_bits = (2 * (self.cum[hi] - self.cum[lo]) >= n[:, None]) & (n[:, None] > 0)
         return (set_bits.astype(np.uint64) << _SHIFTS).sum(1), n
+
+    def weights(self, starts: np.ndarray) -> np.ndarray:
+        """Per bucket and bit, 0 to 15: how far the bucket's frames agree on it."""
+        # shortcut: a copy whose frames disagree gets low weights, so a small distance: buckets
+        # that straddle a change (an alignment up to half a bucket off) or mixed-in frames score
+        # too well. The settings were examined with this; count the lost weight if that is fixed.
+        lo = np.searchsorted(self.t, starts, "left")
+        hi = np.searchsorted(self.t, starts + BUCKET_US, "left")
+        n = (hi - lo)[:, None]
+        lead = 2 * (self.cum[hi] - self.cum[lo]) - n
+        return np.rint(15 * np.abs(lead) / np.maximum(n, 1)).astype(np.int64)
 
     def s(self, us: float) -> float:
         """Upload time in seconds from the earliest frame."""
@@ -474,12 +475,15 @@ def _walk(
         tau = row.start_ms * 1000 - c
         starts = tau + BUCKET_US * np.arange(hash_v2.BUCKETS, dtype=np.int64)
         up, n = tr.words(starts)
-        rec = hash_v2.words_of(row.k2a)
+        w = tr.weights(starts)
+        rec = phash.words_of(row.k2a)
         for k in range(_usable(row)):
             s = int(starts[k])  # shown clipped to the upload
             if n[k] and s >= first and s + BUCKET_US <= last:
                 u = int(up[k])
-                out.append(_Bucket(row, k, s, s + BUCKET_US, (u ^ rec[k]).bit_count(), rec[k], u))
+                off = (np.uint64(u ^ rec[k]) >> _SHIFTS) & np.uint64(1)
+                dist = int(off.astype(np.int64) @ w[k])
+                out.append(_Bucket(row, k, s, s + BUCKET_US, dist, rec[k], u))
     return out
 
 
@@ -520,13 +524,10 @@ def _conclusive(run: _Run) -> bool:
     at the same place: at least EVIDENCE_BITS, and EVIDENCE_RATE per 8 buckets so that a long
     run of quiet footage cannot add up a little evidence everywhere. A static or slowly
     changing scene matches the same camera at other times within MATCH_BITS; only the changes
-    pin the time. Set with K2A v2 d (2026-12-13, Shoplifting003 first 60 s as archive): 98
-    later 10 s windows (CRF 23 and 28) reproduced at most 3; copies 16-21 per active segment,
-    71-95 per minute; quiet segments 1-4, so their lone copies are inconclusive. Re-checked at
-    v3 norm.128.nb.plus (2026-12-14, the 60 dev clips): the 90 runs taken on 137 same-camera
-    uploads reproduced at most 3; of 150 runs on benign copies (CRF 23, CRF 28, half size,
-    both ends trimmed, 33 clips) 90 pass. EVIDENCE_BITS 8 keeps 5 bits of margin over the
-    same-camera runs; the price is 8 benign runs with 4 to 7 changes left inconclusive.
+    pin the time. Set on the 60 development clips: runs on later windows of the same camera
+    reproduced at most 10, and 5 more is the margin. In the exam they reproduced at most 12, and
+    none of 638 matched, leaving out a clip that replays its own footage
+    (experiments/phash_verifier.md).
     """
     got = sum(_changes(run))
     return got >= EVIDENCE_BITS and got * hash_v2.BUCKETS >= EVIDENCE_RATE * run.n
@@ -558,7 +559,7 @@ def _seed(tr: _Track, rows: Iterable[Candidate], work: _Work) -> tuple[dict, lis
         checked += 1
         seen.add((c.camera, c.seq))
         cams.setdefault(c.camera, []).append(c)
-        for b, w in enumerate(hash_v2.words_of(c.k2a)[: _usable(c)]):
+        for b, w in enumerate(phash.words_of(c.k2a)[: _usable(c)]):
             for v in (w, *(w ^ bit for bit in _BITS)):  # within one bit
                 if v in spots:
                     h = hits.setdefault(v, [])
@@ -661,7 +662,7 @@ def _fit(
         best = min(totals)
         # Plausible offsets: within the noise of the best fit (a Poisson-like spread of the
         # bits that differ), so a flat score gives a wide range rather than a false seam.
-        noise = max(1, math.isqrt(best[0] + 1))
+        noise = max(NOISE_BITS, math.isqrt(NOISE_BITS * (best[0] + 1)))
         flat = [x for x in totals if x[0] <= best[0] + noise]
         # The best core fit leads. Within PICK_US of it and within the noise, the offset whose
         # runs explain more buckets is as good a fit (at MATCH_BITS a frame can drop an end
@@ -1094,7 +1095,8 @@ def match(
 
     if not taken:
         notes.append(
-            f"no {need} s of the upload is within {MATCH_BITS} bits per 10 s of a recorded segment"
+            f"no {need} s of the upload is within a distance of {MATCH_BITS} per 10 s"
+            " of a recorded segment"
         )
         verdict = verdict_none if not work.cut else "inconclusive"
         return Decision(verdict, None, [], checked, told(), more_places=bool(work.cut))

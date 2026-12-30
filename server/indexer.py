@@ -134,7 +134,7 @@ class Indexer:
                         r["durationMs"],
                         r["eventFlag"],
                         _hex(r["sha256"]),
-                        _hex(r["k2a"]),
+                        _hex(b"".join(r["k2a"])),
                     )
                     for r in a["rows"]
                 ]

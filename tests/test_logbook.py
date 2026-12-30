@@ -85,7 +85,7 @@ def test_logbook_holds_one_hash(tmp_path):
     lb.close()
     logbook(tmp_path).close()  # the same hash reopens
     args = (str(tmp_path / "lb.sqlite3"), CAM, KEY, DEP, 3)
-    with pytest.raises(WrongHash, match="use hash v3np, this edge writes v9xx; start a fresh"):
+    with pytest.raises(WrongHash, match="use hash ph512, this edge writes v9xx; start a fresh"):
         Logbook(*args, hash_tag="v9xx")
     with sqlite3.connect(tmp_path / "lb.sqlite3") as db:
         db.execute("DELETE FROM meta WHERE key = 'hash'")  # as a logbook from before v3
@@ -96,7 +96,7 @@ def test_logbook_holds_one_hash(tmp_path):
 def test_prunable_only_sealed_and_unflagged(tmp_path):
     lb = logbook(tmp_path, seal_rows=2)
     add(lb, 0, n=2)
-    lb.append_segment(20_000, 10_000, 1, "0x" + "aa" * 32, "0x" + "aa" * 32, "flagged")
+    lb.append_segment(20_000, 10_000, 1, "0x" + "aa" * 32, "0x" + "aa" * 64, "flagged")
     lb.flush()
     assert lb.prunable() == []  # nothing confirmed yet
     while (op := lb.next_op()) is not None:
@@ -131,8 +131,8 @@ def test_mirror_partial_line_is_trimmed_on_open(tmp_path):
 def test_backup_queue_follows_batches_and_flags(tmp_path):
     lb = logbook(tmp_path, seal_rows=2, mirror=False)
     for i, flag in enumerate([1, 0, 1]):
-        h = "0x" + f"{i + 1:02x}" * 32
-        lb.append_segment(1_000_000 + i * 10_000, 10_000, flag, h, h, f"f{i}")
+        h = f"{i + 1:02x}" * 32
+        lb.append_segment(1_000_000 + i * 10_000, 10_000, flag, "0x" + h, "0x" + 2 * h, f"f{i}")
     assert lb.unbacked_video() is None  # batch 1 not accepted by the server yet
     b = lb.unbacked_batch()
     assert b.batch_no == 1 and [r.seq for r in b.rows] == [1, 2]

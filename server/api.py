@@ -81,6 +81,7 @@ class Config:
 # --- request bodies ---------------------------------------------------------------------
 
 Hex32 = Annotated[str, Field(pattern=HEX32)]
+Hex64 = Annotated[str, Field(pattern=r"^0x[0-9a-f]{128}$")]
 SigHex = Annotated[str, Field(pattern=SIG_HEX)]
 
 
@@ -99,7 +100,7 @@ class RowIn(_Body):
     duration_ms: int = Field(gt=0, lt=2**32)
     event_flag: int = Field(ge=0, le=2)
     sha256: Hex32
-    k2a: Hex32
+    k2a: Hex64
 
 
 class BatchIn(_Body):

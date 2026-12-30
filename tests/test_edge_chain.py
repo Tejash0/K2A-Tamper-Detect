@@ -118,7 +118,7 @@ def test_stuck_tx_is_replaced_after_restart_and_lands_once(tmp_path, chain):
     )
     lb = Logbook(str(tmp_path / "lb.sqlite3"), cam, key, dep, 1)
     now_ms = int(time.time() * 1000)
-    lb.append_segment(now_ms - 20_000, 10_000, 0, "0x" + "ab" * 32, "0x" + "cd" * 32, "f")
+    lb.append_segment(now_ms - 20_000, 10_000, 0, "0x" + "ab" * 32, "0x" + "cd" * 64, "f")
 
     w3.provider.make_request("evm_setAutomine", [False])  # nothing mines: the tx gets stuck
     sw = b"test".ljust(32, b"\0")
@@ -167,7 +167,7 @@ def test_failed_broadcasts_do_not_escalate_fees_and_fees_are_capped(tmp_path, ch
     )
     lb = Logbook(str(tmp_path / "lb.sqlite3"), cam, key, dep, 1)
     lb.append_segment(
-        int(time.time() * 1000) - 20_000, 10_000, 0, "0x" + "ab" * 32, "0x" + "cd" * 32, "f"
+        int(time.time() * 1000) - 20_000, 10_000, 0, "0x" + "ab" * 32, "0x" + "cd" * 64, "f"
     )
     client = ChainClient(chain.url, chain.address, EDGE_KEY, 1)
     ob = Outbox(lb, client, cam, b"t".ljust(32, b"\0"), threading.Event())

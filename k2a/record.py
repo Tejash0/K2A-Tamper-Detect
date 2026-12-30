@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA44PrivateKey, M
 from eth_abi import encode
 from eth_hash.auto import keccak
 
-ROW_TYPES = ("bytes32", "uint64", "uint64", "uint32", "uint8", "bytes32", "bytes32")
+ROW_TYPES = ("bytes32", "uint64", "uint64", "uint32", "uint8", "bytes32", "bytes32[2]")
 ROW_CONTEXT = b"K2A/row/v1/"
 BATCH_CONTEXT = b"K2A/batch/v1/"
 ALERT_CONTEXT = b"K2A/alert/v1/"
@@ -33,7 +33,7 @@ MAX_ROWS = 512  # EvidenceLogV2.MAX_ROWS
 ZERO32 = b"\x00" * 32
 EVENT_NONE, EVENT_SEEN, EVENT_UNKNOWN = 0, 1, 2  # UNKNOWN: detector unavailable
 
-_HEX32 = re.compile(r"0x[0-9a-f]{64}")
+_HEX = {"sha256": re.compile(r"0x[0-9a-f]{64}"), "k2a": re.compile(r"0x[0-9a-f]{128}")}
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,7 @@ class Row:
     duration_ms: int
     event_flag: int
     sha256: str  # 0x + 64 lowercase hex
-    k2a: str  # 0x + 64 lowercase hex
+    k2a: str  # 0x + 128 lowercase hex: the perceptual hash (k2a/phash.py)
 
     def __post_init__(self):
         if not 1 <= self.seq < 2**64:
@@ -56,9 +56,9 @@ class Row:
             raise ValueError("start_ms + duration_ms overflows uint64")
         if self.event_flag not in (EVENT_NONE, EVENT_SEEN, EVENT_UNKNOWN):
             raise ValueError(f"event_flag must be 0, 1 or 2: {self.event_flag}")
-        for name in ("sha256", "k2a"):
-            if not _HEX32.fullmatch(getattr(self, name)):
-                raise ValueError(f"{name} must be 0x + 64 lowercase hex digits")
+        for name, pattern in _HEX.items():
+            if not pattern.fullmatch(getattr(self, name)):
+                raise ValueError(f"{name} must match {pattern.pattern}")
         if self.sha256 == "0x" + "0" * 64:
             raise ValueError("sha256 of a real segment cannot be zero")
 
@@ -68,13 +68,14 @@ class Row:
 
     def abi_tuple(self) -> tuple:
         """The Row struct as web3 passes it: (seq, startMs, durationMs, eventFlag, sha256, k2a)."""
+        k2a = bytes.fromhex(self.k2a[2:])
         return (
             self.seq,
             self.start_ms,
             self.duration_ms,
             self.event_flag,
             bytes.fromhex(self.sha256[2:]),
-            bytes.fromhex(self.k2a[2:]),
+            (k2a[:32], k2a[32:]),
         )
 
 

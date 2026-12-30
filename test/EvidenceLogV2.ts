@@ -49,7 +49,7 @@ describe("EvidenceLogV2", function () {
       durationMs: DUR,
       eventFlag: i % 3,
       sha256: ethers.keccak256(ethers.toUtf8Bytes(`sha-${firstSeq + i}`)),
-      k2a: ethers.keccak256(ethers.toUtf8Bytes(`k2a-${firstSeq + i}`)),
+      k2a: ["hi", "lo"].map((x) => ethers.keccak256(ethers.toUtf8Bytes(`k2a-${x}-${firstSeq + i}`))) as [string, string],
     }));
   }
 
@@ -174,7 +174,7 @@ describe("EvidenceLogV2", function () {
           expect(await v2.verifySegment(CAM, 1, fx.rows[i], fx.proofs[i])).to.equal(true);
         }
 
-        const forged = { ...fx.rows[0], k2a: ethers.ZeroHash };
+        const forged: Row = { ...fx.rows[0], k2a: [ethers.ZeroHash, ethers.ZeroHash] };
         expect(await v2.verifySegment(CAM, 1, forged, fx.proofs[0])).to.equal(false);
         if (fx.rows.length > 1) {
           // Row 0 with row 1's proof, and a proof with a flipped sibling.
@@ -262,7 +262,9 @@ describe("EvidenceLogV2", function () {
         { durationMs: BigInt(row.durationMs) + 1n },
         { eventFlag: (Number(row.eventFlag) + 1) % 3 },
         { sha256: ethers.keccak256(row.sha256 as string) },
-        { k2a: ethers.keccak256(row.k2a as string) },
+        { k2a: [ethers.keccak256(row.k2a[0] as string), row.k2a[1]] },
+        { k2a: [row.k2a[0], ethers.keccak256(row.k2a[1] as string)] },
+        { k2a: [row.k2a[1], row.k2a[0]] },
       ];
       for (const change of tampered) {
         expect(await v2.verifySegment(CAM, 1, { ...row, ...change }, fx.proofs[5])).to.equal(false);
@@ -305,7 +307,7 @@ describe("EvidenceLogV2", function () {
 
     it("Should accept a zero k2a (black footage)", async function () {
       const rows = makeRows(2);
-      rows[0] = { ...rows[0], k2a: ethers.ZeroHash };
+      rows[0] = { ...rows[0], k2a: [ethers.ZeroHash, ethers.ZeroHash] };
       await seal(rows);
       expect((await v2.cameras(CAM)).lastSeq).to.equal(2);
     });
@@ -343,7 +345,7 @@ describe("EvidenceLogV2", function () {
         expect(r.durationMs).to.equal(want.durationMs);
         expect(r.eventFlag).to.equal(want.eventFlag);
         expect(r.sha256).to.equal(want.sha256);
-        expect(r.k2a).to.equal(want.k2a);
+        expect([...r.k2a]).to.deep.equal(want.k2a);
       });
     });
   });
