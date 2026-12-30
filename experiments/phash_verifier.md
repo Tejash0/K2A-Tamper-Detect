@@ -80,4 +80,5 @@ A person watching would see the flicker, but the verifier would not mention it. 
 
 The hash is 64 bytes per 10 s; the signed row, the Merkle leaf and the contract hold 32. That is a change of the record format and needs its own plan, with a new test of the finished system on new clips.
 
-Again: `uv run python experiments/phash_verify.py --set exam --report` (reads the finished results in `.cache/phash_verify/`). Every verdict, practice included, is also in `results_phash_verify.csv`; there `k2a` is today's hash and `phash` is pHash with the weighted vote.
+`phash_verify.py`, its test and `phash_flicker.py` need the verifier as it was then: run them from the tag `k2a-v3-final`.
+Again, there: `uv run python experiments/phash_verify.py --set exam --report` (reads the finished results in `.cache/phash_verify/`). Every verdict, practice included, is also in `results_phash_verify.csv`; there `k2a` is today's hash and `phash` is pHash with the weighted vote.

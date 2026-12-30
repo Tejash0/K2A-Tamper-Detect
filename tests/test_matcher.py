@@ -13,7 +13,6 @@ import shutil
 import time
 from dataclasses import replace
 
-import numpy as np
 import pytest
 from conftest import clip_path
 from server_helpers import (
@@ -33,7 +32,7 @@ from server_helpers import (
     sign_batch,
 )
 
-from k2a import hash_v2, note, record
+from k2a import hash_v2, record
 from server import verify
 from server.api import verify_upload
 from server.store import Store
@@ -330,169 +329,25 @@ def test_places_are_those_of_the_longest_stretch():
 STILL = [0x5A5A5A5A] * 8
 
 
-def light(t, speed=1.0):
-    """Levels of a still scene whose 16 areas drift with the light, at recorded seconds t."""
-    t, k = np.asarray(t, dtype=float)[:, None] * speed, np.arange(note.AREAS)
-    return 100 + 3 * k + 2 * np.sin(t / (9 + k) + k) + 1.5 * np.sin(t / (23 + 2 * k) + 2 * k)
-
-
-def drift(t, speed):
-    """Levels that only ever move apart: half the areas brighten, half darken."""
-    return 100 + speed * np.asarray(t, dtype=float)[:, None] * np.repeat([0.5, -0.5], 8)
-
-
-def still_rows(n, speed=1.0, skip=(), level=light):
-    """n still segments of 10 s, each with the note of its own light."""
-    out = []
-    for i in range(n):
-        at = 10 * i + np.arange(100) / 10
-        lv = level(at, speed)
-        b = ((at - 10 * i) / hash_v2.BUCKET_S + 1e-9).astype(int)
-        data = np.round([lv[b == k].mean(0) for k in range(8)]).astype(np.uint8).tobytes()
-        if i + 1 not in skip:
-            out.append(cand(A, i + 1, STILL, T0 + 10_000 * i)._replace(note=data))
-    return out
-
-
-def still_run(times, rows, speed=1.0):
-    """An upload showing the still scene at these recorded seconds (10 fps)."""
-    pts = [i / 10 for i in range(len(times))]
-    bits = [STILL[0]] * len(times)
-    d = verify.match(pts, bits, rows, levels=light(times, speed) + 4)  # a little brighter
-    assert_partition(d, len(pts) / 10) if d.spans else None
-    return d
-
-
-def likely(d, at):
-    """Whether the matcher names a likely time by the note, and names the right one: at holds the
-    recorded second of every 0.1 s of the upload."""
-    if not any("brightness" in n for n in d.notes):
-        return None
-    for s in (s for s in d.spans if s.seq):
-        for f in (0.1, 0.5, 0.9):
-            x = s.upload_from_s + f * (s.upload_to_s - s.upload_from_s)
-            if abs(10 * (s.seq - 1) + x - s.offset_s - at[int(x * 10)]) > 1.3:
-                return False
-    return True
-
-
-def test_the_note_names_the_likely_time_of_a_still_scene():
-    rows = still_rows(12, speed=5)
-    for a, b in ((20, 80), (33.4, 43.4), (61.2, 86.2)):
-        at = np.arange(round(a * 10), round(b * 10)) / 10
-        d = still_run(at, rows, speed=5)
-        assert d.verdict == "inconclusive" and likely(d, at), (a, b, d)  # never a match
-        assert min(p.from_ms for p in d.places) == pytest.approx(T0 + 1000 * a, abs=1300)
-        assert max(p.to_ms for p in d.places) == pytest.approx(T0 + 1000 * b, abs=1300)
-        # without notes it is what it was: some time of this camera
-        bare = still_run(at, [r._replace(note=None) for r in rows], speed=5)
-        assert bare.verdict == "ambiguous" and bare.places[0].from_seq == 1
-    assert still_run(at, rows[::-1], speed=5) == d  # archive order never matters
-
-
-def test_slow_light_only_shortens_the_list():
-    """Moments a few seconds apart have the same light: not placed, but fewer times are listed."""
-    at = np.arange(500, 1100) / 10
-    d = still_run(at, still_rows(20))
-    (p,) = d.places
-    assert d.verdict == "ambiguous"
-    assert p.from_ms <= T0 + 50_000 and T0 + 110_000 <= p.to_ms
-    assert p.to_ms - p.from_ms < 100_000  # of 200 s
-
-
-def test_the_note_never_places_a_frozen_picture():
-    """Even where one recorded segment is just as bright all along: so may unrecorded ones be."""
-    rows = still_rows(12, speed=5)
-    flat = np.round(light([37.0], speed=5)).astype(np.uint8).tobytes() * hash_v2.BUCKETS
-    rows[4] = rows[4]._replace(note=flat)
-    d = still_run(np.full(100, 37.0), rows, speed=5)
-    assert d.verdict == "ambiguous" and d.places
-
-
-def test_the_note_never_places_what_was_not_recorded():
-    rows, less = still_rows(12, speed=5), still_rows(12, speed=5, skip=(5, 6))
-    for a in (40, 44.3, 50):  # wholly in the two missing segments
-        at = np.arange(round(a * 10), round(a * 10) + 100) / 10
-        assert likely(still_run(at, rows, speed=5), at)
-        d = still_run(at, less, speed=5)
-        assert d.verdict == "ambiguous" and likely(d, at) is None, (a, d)
-
-
-def test_a_pause_in_the_video_does_not_move_the_moment():
-    at = np.arange(337, 537) / 10
-    keep = (at < 41.9) | (at > 44.1)
-    pts = list(at[keep] - 33.7)
-    d = verify.match(pts, [STILL[0]] * len(pts), still_rows(12, 5), levels=light(at[keep], 5))
-    offsets = [s.offset_s + 33.7 - 10 * (s.seq - 1) for s in d.spans if s.seq]
-    assert offsets == pytest.approx([0] * len(offsets), abs=0.2) and offsets
-
-
-def test_the_note_keeps_what_the_hash_has_placed():
-    """The still part is as bright as one second later; the moving part says where it is."""
-    rows = still_rows(6, speed=0.8)
-    moving = words(random.Random(91))
-    rows[2] = cand(A, 3, moving, T0 + 20_000)._replace(note=rows[2].note)
-    pts, bits = track((STILL, 0, 10), (STILL, 0, 10), (moving, 0, 10))
-    t = np.array(pts)
-    d = verify.match(pts, bits, rows, levels=light(t + (t < 20), 0.8))
-    (s,) = [s for s in d.spans if s.seq == 3]
-    assert s.type == "matched" and s.offset_s == pytest.approx(20, abs=0.1)
-
-
-def test_brightness_alone_never_proves_a_switch_of_cameras():
-    rows = still_rows(10, speed=5)
-    q, moving = rows[2], words(random.Random(88))
-    wobble = np.frombuffer(q.note, np.uint8) + np.tile([-1, 1], 64)
-    rows[1] = cand(A, 2, moving, T0 + 10_000 - 10)._replace(note=rows[1].note)
-    rows[2] = q._replace(note=wobble.astype(np.uint8).tobytes())
-    pts, bits = track((moving, 0, 10), (STILL, 0, 10))
-    lv = light(10 + np.array(pts), 5)
-    d = verify.match(pts, bits, [*rows, q._replace(camera=B)], levels=lv)
-    assert d.verdict != "edited", d
-
-
-def test_a_moment_without_a_note_cannot_be_ruled_out():
-    rows, at = still_rows(12, speed=5), np.arange(200, 500) / 10
-    assert likely(still_run(at, rows, speed=5), at)
-    rows[8] = rows[8]._replace(note=None)
-    assert still_run(at, rows, speed=5).verdict == "ambiguous"
-
-
-def test_levels_change_nothing_where_no_row_has_a_note(monkeypatch):
-    rows = [r._replace(note=None) for r in still_rows(2)]
-    pts, bits = [i / 10 for i in range(100)], [STILL[0]] * 100
-    for walks in (*range(600, 800, 4), verify.MAX_WALKS):  # wherever the budget runs out
-        monkeypatch.setattr(verify, "MAX_WALKS", walks)
-        bare = verify.match(pts, bits, rows)
-        assert verify.match(pts, bits, rows, levels=np.zeros((100, note.AREAS))) == bare
-
-
-@pytest.mark.parametrize("speed", [8.0, 5.0, 3.0])
-def test_the_note_never_names_one_time_across_a_cut_in_a_short_copy(speed):
-    rows = still_rows(8, speed)
-    for a, b, end in ((32.5, 35, 37.5), (25, 28, 35), (23, 30, 42), (38, 41, 43.5), (27, 47, 55)):
-        at = np.r_[np.arange(200, round(a * 10)), np.arange(round(b * 10), round(end * 10))] / 10
-        d = still_run(at, rows, speed)
-        assert d.verdict != "content_match" and likely(d, at) is not False, (a, b, end, d)
+def still_rows(n, skip=()):
+    """n segments of 10 s of a scene that never changes."""
+    return [cand(A, i + 1, STILL, T0 + 10_000 * i) for i in range(n) if i + 1 not in skip]
 
 
 def test_places_stay_inside_the_recording():
-    rows, at = still_rows(6, 0.4, skip=(4,), level=drift), np.arange(100) / 10
-    for a in (0, 20, 50):  # the first segment, and either side of the missing one
-        d = verify.match(list(at), [STILL[0]] * 100, rows, levels=drift(a + at, 0.4))
-        assert d.verdict == "ambiguous" and d.places
-        for p in d.places:
-            for ms in (p.from_ms, p.to_ms):
-                assert any(r.start_ms <= ms <= r.start_ms + 10_000 for r in rows), (a, p)
+    rows = still_rows(6, skip=(4,))
+    d = run(*track((STILL, 0, 10)), rows)
+    assert d.verdict == "ambiguous" and d.places
+    for p in d.places:
+        for ms in (p.from_ms, p.to_ms):
+            assert any(r.start_ms <= ms <= r.start_ms + 10_000 for r in rows), p
 
 
-@pytest.mark.parametrize("speed", [8.0, 5.0, 2.0, 1.0, 0.5, 0.1])
-def test_a_cut_in_a_still_scene_is_never_a_whole_file_match(speed):
-    rows = still_rows(12, speed)
-    for a, b in ((30, 40), (27, 31), (20, 45)):  # recorded seconds the copy leaves out
-        at = np.r_[np.arange(0, a * 10), np.arange(b * 10, 800)] / 10
-        d = still_run(at, rows, speed)
-        assert d.verdict != "content_match" and likely(d, at) is not False, (speed, a, b, d)
+def test_a_still_scene_is_never_a_whole_file_match():
+    """However much of it a copy leaves out, nothing in the picture tells."""
+    for seconds in (10, 40, 70):
+        d = run(*track(*[(STILL, 0, 10)] * (seconds // 10)), still_rows(12))
+        assert d.verdict == "ambiguous" and d.places, seconds
 
 
 def test_a_placed_upload_lists_no_places():

@@ -42,7 +42,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from k2a import hash_v2, hash_v3, note, record
+from k2a import hash_v2, hash_v3, record
 from k2a.video import VideoError, iter_frames
 
 # Registered for K2A v3 norm.128.nb.plus (experiments/roc_v3_dev_registration.json, t = 2):
@@ -89,17 +89,6 @@ MAX_WALKS = 150_000  # row comparisons per upload (fitting, refining, labelling)
 MAX_PHASES = 400  # phases per bucket (one per frame up to 320 fps)
 MAX_SPANS = 60  # recording events listed per junction
 MAX_TIMES = 20  # possible times listed for an upload that cannot be placed
-# The brightness note (k2a/note.py) is asked only where the hash fits but cannot choose. Set on
-# the 60 development clips (2026-12-20): true copies are at most 0.41 gray levels off at CRF 23
-# and 28 and half size (10 s pieces 0.60); 495 such pieces, 0 placed wrongly. It names a likely
-# time, never a match: of 1650 random cuts (2026-12-21) 12 still fitted one moment.
-NOTE_CLOSE = 0.6  # gray levels the best moment may differ
-NOTE_GAP = 0.2  # every moment over a bucket away must be this much further off ...
-NOTE_RATIO = 2.0  # ... and this many times as far
-NOTE_MOVES = 0.4  # gray levels the upload itself must change: a frozen picture has no time
-NOTE_STEP_US = 100_000  # moments are tried this far apart
-NOTE_PART_US = 3_750_000  # pieces of a stretch that must each agree on its moment
-MAX_LOOKS = 10_000_000  # note buckets compared per upload (about 4 s of work)
 JOIN_US = 2_000  # buckets this close are contiguous (start times are whole milliseconds)
 PERCEPTUAL = (
     "perceptual comparison: this says what recorded footage the file looks like, not where"
@@ -128,7 +117,6 @@ class Candidate(NamedTuple):
     duration_ms: int
     sha256: str
     event_flag: int
-    note: bytes | None = None  # the brightness note, where the store holds one
 
 
 @dataclass(frozen=True)
@@ -164,7 +152,6 @@ class FileInfo:
     pts: list[float] = field(default_factory=list, repr=False)  # normalised, <= MAX_TRACK_S
     bits: list[int] = field(default_factory=list, repr=False)
     truncated: bool = False  # the file goes on past what was compared
-    levels: np.ndarray | None = field(default=None, repr=False, compare=False)  # per frame
 
 
 @dataclass(frozen=True)
@@ -193,7 +180,7 @@ class Span:
 @dataclass(frozen=True)
 class Place:
     """Recorded footage of one camera, without a break, that an upload stretch looks like which
-    cannot be placed (it could be anywhere in it) or only by its brightness (it is likely it)."""
+    cannot be placed: it could be anywhere in it."""
 
     upload_from_s: float
     upload_to_s: float
@@ -213,9 +200,7 @@ class Decision:
     notes: list[str]
     spans: list[Span] = field(default_factory=list)  # an ordered partition of the upload
     recording: list[Span] = field(default_factory=list)  # missing / gap / unindexed events
-    places: list[Place] = field(
-        default_factory=list
-    )  # not placed, or by brightness only: where it could be
+    places: list[Place] = field(default_factory=list)  # not placed: where it could be
     more_places: bool = False  # the list is not complete
 
 
@@ -238,7 +223,6 @@ def inspect(path: str, sha: str | None = None, budget_s: float = DECODE_S) -> Fi
     sha = sha or sha256_file(path)
     pts: list[float] = []
     bits: list[int] = []
-    levels: list[np.ndarray] = []
     more, lo, hi = False, MAX_PTS_S, -MAX_PTS_S
     deadline = time.monotonic() + budget_s
     try:
@@ -253,16 +237,15 @@ def inspect(path: str, sha: str | None = None, budget_s: float = DECODE_S) -> Fi
                 break
             pts.append(t)
             bits.append(hash_v3.frame_bits(gray, None, hash_v3.DEFAULT_VARIANT))
-            levels.append(note.levels(gray))
     except VideoError:
-        pts, bits, levels = [], [], []
-    tr = _Track(pts, bits, np.array(levels) if levels else None)
+        pts, bits = [], []
+    tr = _Track(pts, bits)
     if not tr.n:
         return FileInfo(sha, 0, 0.0, None)
     norm = [int(x) / 1e6 for x in tr.t]
     words, _ = hash_v2.buckets(norm, [int(b) for b in tr.b], norm[0])
     b = [int(x) for x in tr.b]
-    return FileInfo(sha, tr.n, tr.s(tr.end), hash_v2.digest(words), norm, b, more or tr.cut, tr.lv)
+    return FileInfo(sha, tr.n, tr.s(tr.end), hash_v2.digest(words), norm, b, more or tr.cut)
 
 
 def decide(
@@ -289,7 +272,7 @@ def decide(
         return Decision("exact", hits[0], hits[1:], len(exact), notes, [whole])
     if file.digest is None:
         raise NotVideo("the file does not decode as video and matches no recorded bytes")
-    return match(file.pts, file.bits, candidates or (), file.truncated, file.levels)
+    return match(file.pts, file.bits, candidates or (), file.truncated)
 
 
 # --- the matcher --------------------------------------------------------------------------
@@ -298,16 +281,15 @@ def decide(
 class _Track:
     """A normalised upload track, ready to be bucketed from any start time."""
 
-    def __init__(self, pts: Sequence[float], bits: Sequence[int], levels: np.ndarray | None = None):
-        if len(pts) != len(bits) or (levels is not None and len(levels) != len(pts)):
-            raise ValueError("pts, bits and levels differ in length")
+    def __init__(self, pts: Sequence[float], bits: Sequence[int]):
+        if len(pts) != len(bits):
+            raise ValueError("pts and bits differ in length")
         raw = np.array(pts, dtype=float)
         ok = np.isfinite(raw) & (np.abs(raw) < MAX_PTS_S)  # direct callers too
         t = np.round(raw[ok] * 1_000_000).astype(np.int64)
         b = np.array([int(x) & 0xFFFFFFFF for x in bits], dtype=np.uint64)[ok]
         order = np.argsort(t, kind="stable")
         t, b = t[order], b[order]
-        lv = None if levels is None else np.asarray(levels)[ok][order]
         first = np.ones(len(t), dtype=bool)
         first[1:] = t[1:] != t[:-1]  # one frame per time: the first decoded
         t, b = t[first], b[first]
@@ -320,10 +302,6 @@ class _Track:
         self.dense = 0 < step < BUCKET_US / MAX_PHASES  # over 320 fps: phases are coarser
         self.step = max(step, BUCKET_US / MAX_PHASES) if len(t) > 1 else 0.0
         self.t, self.b, self.n = t, b, len(t)
-        self.lv = None if lv is None else lv[first][keep]
-        if self.lv is not None:
-            self.sums = np.zeros((self.n + 1, note.AREAS))
-            np.cumsum(self.lv, axis=0, out=self.sums[1:])
         self.start = int(t[0]) if len(t) else 0
         self.end = min(int(t[-1] + self.step), self.start + cap) if len(t) else 0
         self.full_end = max(self.end, min(int(last + self.step), self.start + 2 * cap))
@@ -340,13 +318,6 @@ class _Track:
         set_bits = (2 * (self.cum[hi] - self.cum[lo]) >= n[:, None]) & (n[:, None] > 0)
         return (set_bits.astype(np.uint64) << _SHIFTS).sum(1), n
 
-    def means(self, starts: np.ndarray) -> np.ndarray:
-        """Mean levels of buckets [s, s + BUCKET_S) (any shape of starts; nan where no frame)."""
-        lo = np.searchsorted(self.t, starts, "left")
-        hi = np.searchsorted(self.t, starts + BUCKET_US, "left")
-        with np.errstate(invalid="ignore"):
-            return (self.sums[hi] - self.sums[lo]) / (hi - lo)[..., None]
-
     def s(self, us: float) -> float:
         """Upload time in seconds from the earliest frame."""
         return round((us - self.start) / 1_000_000, 3) + 0.0  # no -0.0
@@ -357,7 +328,6 @@ class _Work:
     """Counts the comparison work; any cap that could hide a seed or a rival is recorded."""
 
     walks: int = 0
-    looks: int = 0  # note buckets compared
     cut: set[str] = field(default_factory=set)
 
     def spend(self, n: int) -> bool:
@@ -386,7 +356,6 @@ class _Run:
     buckets: list[_Bucket]
     shifts: tuple[int, int] = (0, 0)  # plausible shifts of the offset, µs
     refined: bool = True  # c came from a shift search (else +-half a bucket is plausible)
-    noted: bool = False  # placed by its brightness note
     lo: int = 0  # bounds in the partition
     hi: int = 0
 
@@ -753,24 +722,11 @@ def _rivals(run: _Run, rivals: dict, work: _Work) -> Iterator[list[_Bucket]]:
                 yield t
 
 
-def _recorded(cams: dict, cam: str, c: int, run: _Run) -> tuple[str, int, int, int, int]:
-    """(camera, from, to, first seq, last seq): the recorded time run covers at alignment c."""
-    near = cams[cam].near(run.lo + c, run.hi + c)
-    f = max(run.lo + c, near[0].start_ms * 1000)
-    e = min(run.hi + c, max(r.start_ms + r.duration_ms for r in near) * 1000)
-    return cam, f, e, near[0].seq, near[-1].seq
-
-
-def _places(
-    tr: _Track, cams: dict, notes: dict, run: _Run, rivals: dict, fits: list, work: _Work
-) -> list[Place]:
-    """Where a run that cannot be placed could lie: the recorded time its notes allow, else what
-    it and its rivals cover; merged per camera where less than a bucket apart."""
+def _places(tr: _Track, run: _Run, rivals: dict, work: _Work) -> list[Place]:
+    """Where a run that cannot be placed could lie: the recorded time it and its rivals cover,
+    merged per camera where less than a bucket apart."""
     at: list[tuple[str, int, int, int, int]] = []
-    got = _moments(tr, cams, notes, fits, run.lo, run.hi, work) if notes else None
-    for cam, c in got[0] if got else ():
-        at.append(_recorded(cams, cam, c, run))
-    for t in [] if got else [run.buckets, *_rivals(run, rivals, work)]:
+    for t in [run.buckets, *_rivals(run, rivals, work)]:
         a, b = t[0], t[-1]
         f = a.row.start_ms * 1000 + a.k * BUCKET_US
         e = b.row.start_ms * 1000 + (b.k + 1) * BUCKET_US
@@ -781,158 +737,10 @@ def _places(
             out[-1][2:] = [max(out[-1][2], e), min(out[-1][3], p), max(out[-1][4], q)]
         else:
             out.append([cam, f, e, p, q])
-    return [_place(tr, run, *x) for x in out]
-
-
-def _place(tr: _Track, run: _Run, cam: str, f: int, e: int, p: int, q: int) -> Place:
-    return Place(tr.s(run.lo), tr.s(run.hi), cam, p, q, f // 1000, -(-e // 1000))
-
-
-class _Notes:
-    """The notes of one camera's rows as one list of recorded buckets in time order."""
-
-    def __init__(self, rows: _Rows):
-        starts, lv = [], []
-        for r in rows.rows:
-            if r.note is not None:
-                n = _usable(r)
-                starts += [r.start_ms * 1000 + k * BUCKET_US for k in range(n)]
-                lv.append(note.unpack(r.note)[:n])
-        self.starts = np.array(starts, dtype=np.int64)
-        self.lv = np.concatenate(lv) if lv else np.zeros((0, note.AREAS))
-        self.lv[~self.lv.any(1)] = np.nan  # an empty bucket
-
-    def off(self, tr: _Track, lo: int, hi: int, cs: np.ndarray) -> np.ndarray:
-        """Mean gray-level difference between upload [lo, hi) and the recording at each alignment,
-        an even shift of brightness aside; nan where the recording does not cover it."""
-        out = np.full(len(cs), np.nan)
-        slack = round(tr.step)
-        i = np.searchsorted(self.starts, cs + lo - slack)
-        n = np.searchsorted(self.starts, cs + hi + slack - BUCKET_US, "right") - i
-        need = max(MIN_BUCKETS, (hi - lo - 1_000_000) // BUCKET_US - 2)
-        for k in np.unique(n[n >= need]):
-            at = np.flatnonzero(n == k)
-            for part in np.array_split(at, len(at) // 512 + 1):  # bounded memory
-                ix = i[part, None] + np.arange(k)
-                d = tr.means(self.starts[ix] - cs[part, None]) - self.lv[ix]
-                d = d.reshape(len(part), -1)
-                off = np.abs(d - np.median(d, axis=1, keepdims=True)).mean(1)
-                for j in np.flatnonzero(np.isnan(off)):  # a pause in the video: the other buckets
-                    x = d[j][~np.isnan(d[j])]
-                    if len(x) >= need * note.AREAS:
-                        off[j] = np.abs(x - np.median(x)).mean()
-                out[part] = off
-        return out
-
-
-def _moments(
-    tr: _Track,
-    cams: dict,
-    notes: dict[str, _Notes],
-    fits: list[tuple[str, int, int, int]],
-    lo: int,
-    hi: int,
-    work: _Work,
-) -> tuple[list[tuple[str, int]], bool] | None:
-    """The alignments (camera, c) at which upload [lo, hi) fits the recorded notes about as well
-    as at the best one, best first, and whether they are one moment. fits: where the hash fits
-    (camera, c, upload from, to); the time around them is tried too, so a moment is never picked
-    because the hash ends beside it. None: the notes cannot say (none stored, too far off, no
-    change in it)."""
-    m = tr.means(np.arange(lo, hi - BUCKET_US + 1, BUCKET_US))
-    m = m[~np.isnan(m).any(1)]
-    if len(m) < MIN_BUCKETS or not np.abs(m - np.median(m, axis=0)).mean() >= NOTE_MOVES:
-        return None
-    got: list[tuple[float, str, int]] = []
-    pad = range(-2 * BUCKET_US, 2 * BUCKET_US + 1, NOTE_STEP_US)
-    found = {(k, c) for k, c, u0, u1 in fits if min(u1, hi) - max(u0, lo) > BUCKET_US}
-    for cam in sorted({cam for cam, *_ in fits}):
-        steps = {(c + d) // NOTE_STEP_US for k, c in found if k == cam for d in pad}
-        work.looks += len(steps) * len(m)
-        if work.looks > MAX_LOOKS:
-            return None
-        cs = np.array(sorted(steps), dtype=np.int64) * NOTE_STEP_US
-        if any(
-            r.note is None
-            for f, t in _joined([(lo + int(c), hi + int(c)) for c in cs])
-            for r in cams[cam].near(f, t)
-        ):
-            return None  # a moment without a note cannot be ruled out
-        off = notes[cam].off(tr, lo, hi, cs)
-        got += [(float(x), cam, int(c)) for x, c in zip(off, cs, strict=True) if x == x]
-    if not got:
-        return None
-    best = min(got)
-    if best[0] > NOTE_CLOSE:
-        return None
-    lim = max(best[0] + NOTE_GAP, best[0] * NOTE_RATIO)
-    ties = [(cam, c) for x, cam, c in sorted(got) if x <= lim]
-    one = all(cam == best[1] and abs(c - best[2]) <= BUCKET_US for cam, c in ties)
-    return ties, one
-
-
-def _noted(
-    tr: _Track, cams: dict, notes: dict[str, _Notes], fits: list, lo: int, hi: int, work: _Work
-) -> list[_Run]:
-    """Upload [lo, hi) as runs at the one moment its notes fit, or [] if they cannot choose."""
-    got = _moments(tr, cams, notes, fits, lo, hi, work)
-    if got is None or not got[1]:
-        return []
-    ties = got[0]
-    cam, c = ties[0]
-    # A cut in a still scene moves the light only a little, which a long stretch averages away:
-    # every NOTE_PART_US of it, its end included, must fit here about as well as anywhere near.
-    part, far = NOTE_PART_US, 2 * hash_v2.BUCKETS * BUCKET_US
-    near = np.arange(c - far, c + far + 1, NOTE_STEP_US)
-    for f in {*range(lo, hi - part, part // 2), hi - part} if hi - lo > part else ():
-        off = notes[cam].off(tr, f, f + part, near)
-        here = off[far // NOTE_STEP_US]
-        if not here <= NOTE_CLOSE or here > max(
-            np.nanmin(off) + NOTE_GAP, np.nanmin(off) * NOTE_RATIO
-        ):
-            return []
-    # The note's grid is coarser than a frame; the hash picks the frame.
-    best: tuple = ()
-    for m in range(-math.ceil(NOTE_STEP_US / tr.step), math.ceil(NOTE_STEP_US / tr.step) + 1):
-        at = c + round(m * tr.step)
-        parts = _run_parts(_walk(tr, cams[cam], at, work, span=(lo, hi)))
-        half = BUCKET_US // 2
-        parts = [[x for x in p if min(x.u1, hi) - max(x.u0, lo) > half] for p in parts]
-        parts = [p for p in parts if len(p) >= MIN_BUCKETS]
-        xs = [x for p in parts for x in p]
-        key = (-len(xs), sum(x.dist for x in xs), abs(m), m)
-        if not best or key < best[0]:
-            best = key, at, parts
-    _, at, parts = best
-    shifts = at - max(x for _, x in ties), at - min(x for _, x in ties)
-    shifts = min(shifts[0], 0), max(shifts[1], 0)
-    return [_Run(cam, at, p, shifts, noted=True) for p in parts]
-
-
-def _settle(
-    tr: _Track,
-    cams: dict,
-    notes: dict[str, _Notes],
-    taken: list[_Run],
-    unsure: list[bool],
-    fits: list,
-    work: _Work,
-) -> list[_Run]:
-    """The taken runs, with those the hash cannot place (unsure) put where their notes say: the
-    whole upload at one moment if it fits there and no settled run disagrees, else each."""
-    settled = [r for r, u in zip(taken, unsure, strict=True) if not u]
-    whole = _noted(tr, cams, notes, fits, tr.start, tr.end, work)
-    slack = round(tr.step) + JOIN_US
-    if whole and all(
-        r.cam == whole[0].cam
-        and r.c - r.shifts[1] - slack <= whole[0].c <= r.c - r.shifts[0] + slack
-        for r in settled
-    ):
-        return _bound(tr, whole)
-    out = []
-    for run, u in zip(taken, unsure, strict=True):
-        out += (_noted(tr, cams, notes, fits, run.lo, run.hi, work) if u else []) or [run]
-    return _bound(tr, out)
+    return [
+        Place(tr.s(run.lo), tr.s(run.hi), cam, p, q, f // 1000, -(-e // 1000))
+        for cam, f, e, p, q in out
+    ]
 
 
 def _cover(tr: _Track, runs: list[_Run], work: _Work) -> list[_Run]:
@@ -1204,8 +1012,6 @@ def _junction(tr: _Track, cams: dict, a: _Run, b: _Run) -> tuple[list[Span], lis
     time) or ""."""
     at = f"upload {tr.s(a.hi)}-{tr.s(b.lo)} s"
     if a.cam != b.cam:
-        if a.noted or b.noted:  # brightness alone chose the camera
-            return [], [f"at {at} the upload may switch to another camera"], "open"
         return [], [f"at {at} the upload switches to another camera"], "edit"
     net, tol = b.c - a.c, _tol(tr, a, b)  # recorded time the upload skips (or repeats)
     if _same(tr, a, b):
@@ -1249,17 +1055,15 @@ def match(
     bits: Sequence[int],
     rows: Iterable[Candidate],
     truncated: bool = False,
-    levels: np.ndarray | None = None,
 ) -> Decision:
     """Describe what recorded footage an upload's frame track (pts in seconds, per-frame bits)
     looks like, among candidate rows.
 
     Pure: rows may be any iterable of Candidates (chain rows before their backup copies); the
     result depends only on the arguments, not on their order. truncated: the file goes on past
-    the track (the caller stopped decoding); that part is unresolved. levels: the frames'
-    note.levels; with them and rows that hold a note, a stretch the hash cannot place may be.
+    the track (the caller stopped decoding); that part is unresolved.
     """
-    tr = _Track(pts, bits, levels)
+    tr = _Track(pts, bits)
     cut = truncated or tr.cut
     notes = [f"only the first {tr.s(tr.end)} s of the upload were examined"] if cut else []
     verdict_none = "inconclusive" if cut else "no_match"  # unexamined footage could match
@@ -1294,24 +1098,10 @@ def match(
         )
         verdict = verdict_none if not work.cut else "inconclusive"
         return Decision(verdict, None, [], checked, told(), more_places=bool(work.cut))
-    fits = [(r.cam, r.c, r.u0, r.u1) for r in runs]
-    fits += [(*k, x[0].u0, x[-1].u1) for k, near in rivals.items() for x in near]
-    lit: dict[str, _Notes] = {}  # only where a row holds a note: the rest is judged as ever
-    if tr.lv is not None and any(r.note for cam, *_ in fits for r in cams[cam].rows):
-        lit = {cam: _Notes(cams[cam]) for cam in {cam for cam, *_ in fits}}
-        unsure = [bool(next(_rivals(r, rivals, work), None)) or not _conclusive(r) for r in taken]
-        if any(unsure) and not work.cut:
-            taken = _settle(tr, cams, lit, taken, unsure, fits, work)
     anchors, holes, ambiguous = [], [], []
     for run in taken:
         where = f"upload {tr.s(run.lo)}-{tr.s(run.hi)} s"
-        rival = None if run.noted else next(_rivals(run, rivals, work), None)
-        if run.noted:
-            notes.append(
-                f"{where} was placed by its brightness; its picture alone fits other times"
-            )
-            anchors.append(run)
-            continue
+        rival = next(_rivals(run, rivals, work), None)
         if rival is not None:
             other = rival[0].row, sum(x.dist for x in rival)
             ambiguous.append(((run.buckets[0].row, run.dist), other))
@@ -1331,7 +1121,7 @@ def match(
     if not anchors:
         listing = _Work()  # its own budget: listing the places never changes a verdict
         # The longest stretch only: a scrap of a few seconds fits anywhere and tells nothing.
-        places = _places(tr, cams, lit, max(taken, key=_weight), rivals, fits, listing)
+        places = _places(tr, max(taken, key=_weight), rivals, listing)
         more = len(places) > MAX_TIMES or bool(listing.cut or work.cut)
         places = places[:MAX_TIMES]
     if not anchors and ambiguous:
@@ -1393,11 +1183,6 @@ def match(
         return Decision("inconclusive", found, [], checked, told(), spans, events, places, more)
     if edited:
         return Decision("edited", found, [], checked, notes, spans, events)
-    by_note = [r for r in anchors if r.noted]
-    if by_note:  # a short cut, or light that repeats, can look the same: a likely time, no match
-        notes.append("a time told by brightness alone is the likely one, not a match")
-        places = [_place(tr, r, *_recorded(cams, r.cam, r.c, r)) for r in by_note][:MAX_TIMES]
-        return Decision("inconclusive", found, [], checked, notes, spans, events, places)
     if open_parts or "open" in outcome:
         notes.append("parts of the upload are not verified, so it is not a whole-file match")
         return Decision("inconclusive", found, [], checked, notes, spans, events)

@@ -48,7 +48,6 @@ Cache:  experiments/.cache/roc_v2/; delete it to start from scratch. Every key h
 import argparse
 import csv
 import functools
-import glob
 import hashlib
 import inspect
 import json
@@ -75,7 +74,7 @@ from PIL import Image
 from v2_precheck import track as precheck_track  # clip darkness exactly as the pre-check ranks it
 
 from edge.segments import describe
-from k2a import hash_v1, note
+from k2a import hash_v1
 from k2a import hash_v2 as h
 from k2a import hash_v3 as h3
 from k2a.video import iter_frames
@@ -94,7 +93,6 @@ CACHE = os.path.join(ROOT, "experiments", ".cache", "roc_v2")
 FOLDER = {"Normal": "Normal_Videos_for_Event_Recognition"}
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "same_camera_negatives.json")
 SEGMENTS = 6
-NOTES = os.environ.get("K2A_NOTES", "1") == "1"  # 0: rows without brightness notes
 UPLOAD_SHIFT_S = 4.4  # off the segment grid by 4.4 s and the bucket grid by half a bucket
 UPLOADS_PER_CLIP = SEGMENTS  # later windows per clip: 60 s, as much as the archive holds
 # the decoding and hashing packages every hash depends on (imagehash's pHash uses scipy, PIL)
@@ -368,7 +366,7 @@ def archive(src: str, a: float, b: float) -> list[verify.Candidate]:
                 me.CLIP_CAMERA, i + 1, d.k2a, "chain", d.start_ms, d.duration_ms, d.sha256, 0
             )
         )
-    return with_notes(rows, [path for path, _, _ in segs])
+    return rows
 
 
 def upload(pieces: list[tuple[str, float, float]], crf: int) -> str:
@@ -453,25 +451,6 @@ def exports(src: str) -> str:
     return out
 
 
-def with_notes(rows: list[verify.Candidate], paths: list[str]) -> list[verify.Candidate]:
-    """The rows with the brightness note of their segment files (cached), unless switched off."""
-    if not NOTES:
-        return rows
-    out = []
-    for row, path in zip(rows, paths, strict=True):
-        assert row.sha256 == "0x" + _sha(path), path
-        dst = os.path.join(CACHE, "note", _key(_sha(path), _sha(note.__file__), hash_code()))
-        if not os.path.exists(dst):
-            pts, grays = zip(*iter_frames(path), strict=True)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(f"{dst}.{os.getpid()}", "wb") as f:
-                f.write(note.note(pts, grays))
-            os.replace(f.name, dst)
-        with open(dst, "rb") as f:
-            out.append(row._replace(note=f.read()))
-    return out
-
-
 def places_ok(exp: dict, places: list[verify.Place]) -> bool:
     """Whether the stretch the verifier could not place lists its true recorded time."""
     starts = {s["seq"]: s["start_ms"] for s in exp["segments"]}
@@ -494,7 +473,6 @@ def spans_clip(src: str) -> list[tuple]:
     out = exports(src)
     with open(os.path.join(out, "rows.json")) as f:
         rows = [verify.Candidate(*r) for r in json.load(f)]
-    rows = with_notes(rows, sorted(glob.glob(os.path.join(out, "segments", "*.mp4"))))
     result = []
     for name in me.NAMES:
         with open(os.path.join(out, "expected", f"{name}.json")) as f:
@@ -647,7 +625,6 @@ def provenance(clips: list[dict], args: argparse.Namespace) -> dict:
         "python": sys.version,
         "match_bits": verify.MATCH_BITS,
         "variant": h3.DEFAULT_VARIANT,
-        "notes": NOTES,
     }
 
 

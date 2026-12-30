@@ -1,5 +1,6 @@
 # Second held-out set: the brightness note did not pass (K2A v3.1, iteration 2)
 
+The note's code was removed afterwards; the tag `k2a-v3-final` still has it.
 Run 2026-12-21 on the clean commit `1f8bf97`: 160 UCF-Crime clips never used before (`heldout2_manifest.csv`: 10 random per category + the 20 darkest of the rest, each 60.5 s or longer).
 The same clips were run twice, without (`_bare`) and with (`_note`) the brightness note (`k2a/note.py`). Settings and rules were fixed before the clips were chosen; nothing was tuned afterwards.
 159 clips give 16 exports each (2,544); 139 clips give 652 uploads of another time of the same clip.
