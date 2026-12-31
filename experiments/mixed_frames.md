@@ -59,7 +59,7 @@ No match had to be judged by eye.
 | 5 of every 15 frames | 0 | 37 | 3 |
 | **All 448** | **0** | **125** | **18** |
 
-Rule 2 compares with a system that has the weakness too, only less. The 95 % upper limit for 0 of 448 is 0.8 %, if the copies were independent; they come from 112 clips, so it is really higher (2.6 % for 0 of 112).
+Rule 2 compares with a system that has the weakness too, only less. The 95 % upper limit for 0 of 448 is 0.7 %, if the copies were independent; they come from 112 clips, so it is really higher (2.6 % for 0 of 112).
 
 ### The other uploads of this run (no rules)
 
