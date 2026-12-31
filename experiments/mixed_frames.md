@@ -1,6 +1,7 @@
 # Frames of another video mixed into a copy
 
-Status: rules fixed on 2026-12-31. The two settings were corrected once, the same day, before the final check. Final check not run yet.
+**Passed on 2027-01-01**, on 112 clips this hash had not seen in the verifier. Rules fixed on 2026-12-31 before the run; the two settings were corrected once before it, and nothing after it.
+Run once at commit `8c0205e`. Every verdict: `results_mixed_frames_final.csv`; the clips used to choose the settings: `results_mixed_frames_dev.csv`, `results_mixed_frames_exam.csv`.
 
 ## The problem
 
@@ -40,7 +41,39 @@ The final check is `system_verify.py --set final`, run once, on the 112 clips of
 
 As in the exam, a match between clips that show the same footage, judged from the pictures and not from a hash, is listed and not counted. Nothing is tuned after the final check. If a rule fails, that is the result.
 
-## Known limits, whatever the result
+## Result of the final check
+
+| Rule | Result | |
+|---|---|---|
+| 1. Honest copy called `edited` (of 1,120) / other time matched (of 491) / other clip matched (112 copies against the other clips, and against all) | 0 / 0 / 0 | pass |
+| 2. Mixed copies called `content_match` (of 448) | 0, old system 18 | pass |
+| 3. Honest copies held back by the check (of 1,008) | 0 | pass |
+
+No match had to be judged by eye.
+
+| Mixed copies (112 each) | `content_match` now | Would match without the check | Old system |
+|---|---|---|---|
+| Every 2nd frame | 0 | 5 | 0 |
+| Every 3rd frame | 0 | 32 | 4 |
+| Every 4th frame | 0 | 51 | 11 |
+| 5 of every 15 frames | 0 | 37 | 3 |
+| **All 448** | **0** | **125** | **18** |
+
+Rule 2 compares with a system that has the weakness too, only less. The 95 % upper limit for 0 of 448 is 0.8 %, if the copies were independent; they come from 112 clips, so it is really higher (2.6 % for 0 of 112).
+
+### The other uploads of this run (no rules)
+
+| Upload | Matched, or found as `edited` | Rest |
+|---|---|---|
+| Honest copies (1,008) | 626 matched (62.1 %; exam 63.1 %) | 353 `ambiguous`, 29 `inconclusive` |
+| Edited: segment cut, middle cut, splice, replace (448) | 247 `edited` (55.1 %) | **1 `content_match`** |
+| 1 s replaced (112) | 0 `edited` | **62 `content_match` (55 %)** |
+| 2 s replaced (112) | 6 `edited` | **31 `content_match` (28 %)** |
+| Right clip found among all 112 | 72 | 0 wrong |
+
+So the known weak spot is confirmed on new clips: more than half of the copies with one second replaced pass as a match. The mixed-frames check does not touch that.
+
+## Known limits
 
 - One clean part of 1.25 s in every 10 s, or fewer than about one foreign frame in five, escapes the check. (With the first settings it was one in ten.) A majority vote ignores such a minority of frames by design; whether the older system would notice them was not tested.
 - So do frames of a picture that looks much the same, such as the same camera at another time.

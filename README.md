@@ -198,7 +198,7 @@ Why it replaced K2A v3: at equal size pHash matched more copies than K2A (`exper
 
 - The last row is what got worse. Nearly all of it is copies with 1 s replaced.
 - A third of honest copies are still not matched, mostly still scenes, where several times fit equally well.
-- Frames of another video mixed all through a copy make its votes unclear and would score too well. The verifier looks for them and answers `inconclusive` (`experiments/mixed_frames.md`).
+- Frames of another video mixed all through a copy make its votes unclear and would score too well. The verifier looks for them and answers `inconclusive`: in its final check on 112 other clips none of 448 such copies was a `content_match` (18 with K2A v3) and no honest copy was held back. Fewer than about one foreign frame in five escapes it (`experiments/mixed_frames.md`).
 - All clips are from UCF-Crime; no real camera footage was tested.
 
 The hash matches a copy back to its recorded segment (`content_match`, perceptual similarity, not proof of origin). It is not a tamper detector.
