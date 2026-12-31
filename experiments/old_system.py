@@ -2,7 +2,8 @@
 
 Run with PYTHONPATH set to a checkout of the tag, so that edge and server are the old ones.
 Input: JSON lines {"rows": rows.json of an export folder, "segments": [its files], "uploads":
-{name: file}}. Output: JSON lines {name: verdict}. The rows are described again by the old camera.
+{name: file}}. Output: JSON lines {name: verdict}. The rows are described again by the old camera;
+only the hash is used, so the start time given to it does not matter.
 """
 
 import json
@@ -15,7 +16,7 @@ assert segments.HASH_TAG == "v3np", "PYTHONPATH must point to the tag k2a-v3-fin
 for text in sys.stdin:
     job = json.loads(text)
     rows = [
-        verify.Candidate(*r[:2], segments.describe(path, None, 1e6).k2a, *r[3:])
+        verify.Candidate(*r[:2], segments.describe(path, 0.0, 1e6).k2a, *r[3:])
         for r, path in zip(job["rows"], job["segments"], strict=True)
     ]
     out = {}
