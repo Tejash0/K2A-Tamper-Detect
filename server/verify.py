@@ -25,7 +25,8 @@ lands on a known stretch of the upload and can be compared with it.
    unresolved spans; recording-only events between anchors (missing rows, recording gaps
    between consecutive seqs, unindexed seq holes) are listed separately.
 6. Decide: every cap that could hide a seed or a rival marks the search incomplete, and an
-   incomplete or partly unresolved upload is at most inconclusive.
+   incomplete or partly unresolved upload is at most inconclusive. So is one with many frames
+   unlike the rest of their bucket all along (`_Track.mixed`).
 It describes similarity; it does not detect tampering in general (a change within the
 threshold is reported as matched).
 """
@@ -64,6 +65,12 @@ PICK_US = 100_000  # how far an offset may move from the best core fit to explai
 REFITS = 6  # at most this many shift searches per alignment, each from the last one's offset
 EVIDENCE_BITS = 15  # recorded bit changes a run must reproduce ...
 EVIDENCE_RATE = 8  # ... and per 8 buckets of it; see _conclusive
+# Frames of another video mixed into a copy make its votes unclear, and unclear votes count for
+# little (_Track.weights), so such a copy scores too well. Set on the 33 development clips with
+# real mixed videos (experiments/mixed_frames.md): the most any honest copy reaches is a share of
+# 0; copies with every 2nd, 3rd or 4th frame, or 5 of 15, from another video have 0.236 or more.
+MIXED_BITS = 10  # a frame over this far from its bucket's vote does not look like the rest
+MIXED_SHARE = 0.1  # this share of such frames in every bucket of 10 s: not a whole-file match
 MAX_TRACK_S = 600.0  # the upload is compared up to 10 minutes from its earliest frame
 MAX_FRAMES = 300 * 600  # 300 fps over MAX_TRACK_S; more is not camera footage
 MAX_PTS_S = 2.0**32  # about 136 years; larger frame times are crafted, not recorded
@@ -87,6 +94,8 @@ PERCEPTUAL = (
     "perceptual comparison: this says what recorded footage the file looks like, not where"
     " it came from; only an exact SHA-256 match with a valid seal proves origin"
 )
+
+MIXED = "many frames do not look like the ones around them"
 
 BUCKET_US = round(hash_v2.BUCKET_S * 1_000_000)
 _BITS = [1 << i for i in range(phash.BITS)]
@@ -311,13 +320,39 @@ class _Track:
     def weights(self, starts: np.ndarray) -> np.ndarray:
         """Per bucket and bit, 0 to 15: how far the bucket's frames agree on it."""
         # shortcut: a copy whose frames disagree gets low weights, so a small distance: buckets
-        # that straddle a change (an alignment up to half a bucket off) or mixed-in frames score
-        # too well. The settings were examined with this; count the lost weight if that is fixed.
+        # that straddle a change (an alignment up to half a bucket off) score too well, and so do
+        # mixed-in frames, which mixed() looks for. The settings were examined with this; count
+        # the lost weight if that is fixed.
         lo = np.searchsorted(self.t, starts, "left")
         hi = np.searchsorted(self.t, starts + BUCKET_US, "left")
         n = (hi - lo)[:, None]
         lead = 2 * (self.cum[hi] - self.cum[lo]) - n
         return np.rint(15 * np.abs(lead) / np.maximum(n, 1)).astype(np.int64)
+
+    def mixed(self) -> tuple[int, int] | None:
+        """The first 10 s (all of a shorter upload) in which every bucket holds many frames
+        unlike its vote, wherever the buckets are placed. A cut or a camera pan does that to a
+        few buckets, and quick cuts only to buckets that straddle them.
+
+        shortcut: one clean bucket in every 10 s, or frames of a similar picture, escape this.
+        """
+        size = (self.end - self.start) // BUCKET_US - 1  # room for every placement
+        need = min(hash_v2.BUCKETS, size)
+        if need < 1:
+            return None
+        found = np.ones(size - need + 1, dtype=bool)
+        for shift in range(0, BUCKET_US, BUCKET_US // 5):
+            starts = self.start + shift + BUCKET_US * np.arange(size, dtype=np.int64)
+            words, n = self.words(starts)
+            k = (self.t - starts[0]) // BUCKET_US
+            ok = (k >= 0) & (k < size)
+            far = np.bitwise_count(self.b[ok] ^ words[k[ok]]) > MIXED_BITS
+            odd = np.bincount(k[ok], far, size) >= MIXED_SHARE * np.maximum(n, 1)
+            found &= np.convolve(odd, np.ones(need), "valid") == need
+        if not found.any():
+            return None
+        first = self.start + BUCKET_US * int(np.argmax(found))
+        return first, first + BUCKET_US * need
 
     def s(self, us: float) -> float:
         """Upload time in seconds from the earliest frame."""
@@ -1187,6 +1222,12 @@ def match(
         return Decision("edited", found, [], checked, notes, spans, events)
     if open_parts or "open" in outcome:
         notes.append("parts of the upload are not verified, so it is not a whole-file match")
+        return Decision("inconclusive", found, [], checked, notes, spans, events)
+    if odd := tr.mixed():
+        where = f"upload {tr.s(odd[0])}-{tr.s(odd[1])} s"
+        notes.append(
+            f"{where}: {MIXED}; another video may be mixed in, so it is not a whole-file match"
+        )
         return Decision("inconclusive", found, [], checked, notes, spans, events)
     return Decision("content_match", found, [], checked, notes, spans, events)
 

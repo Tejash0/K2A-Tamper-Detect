@@ -946,3 +946,25 @@ def test_a_lossless_trim_of_narrow_majorities_is_found():
     rows = [cand(A, 1, rec[0], T0), cand(A, 2, rec[1], T0 + 10_000)]
     d = run([i / fps for i in range(n - 1)], bits[1:], rows)
     assert d.verdict == "content_match", d
+
+
+# --- frames of another video mixed in ------------------------------------------------------
+
+
+@pytest.mark.parametrize("from_other", [lambda n: n % 3 == 0, lambda n: n % 15 < 5])
+def test_mixed_in_frames_are_never_a_whole_file_match(from_other):
+    """The votes still give the recorded words, and the bits the frames disagree on count for
+    little: without the check this was a content match."""
+    rng = random.Random(91)
+    ws = [words(rng) for _ in range(3)]
+    rows = [cand(A, i + 1, w, T0 + 10_000 * i) for i, w in enumerate(ws)]
+    pts, bits = track(*[(w, 0, 10) for w in ws], fps=30)
+    assert run(pts, bits, rows).verdict == "content_match"
+    other = words(rng, 24)
+    frames = [(t, b, other[int(t // 1.25)] if from_other(n) else b) for n, (t, b) in
+              enumerate(zip(pts, bits, strict=True))]  # fmt: skip
+    d = run(pts, [x for _, _, x in frames], rows)
+    assert d.verdict == "inconclusive" and any(verify.MIXED in n for n in d.notes), d
+    # The same in 7.5 s only, as cuts and pans give it, is no sign of mixing.
+    d = run(pts, [x if t < 7.5 else b for t, b, x in frames], rows)
+    assert not any(verify.MIXED in n for n in d.notes), d
