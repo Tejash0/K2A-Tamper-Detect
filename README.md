@@ -207,7 +207,7 @@ The hash matches a copy back to its recorded segment (`content_match`, perceptua
 
 | Contract | Use | Where |
 |---|---|---|
-| `EvidenceLogV2.sol` | This system. Cameras registered by an admin; a submitter seals batches of rows (max 512); gaps are declared on-chain | Local Hardhat (`dev.sh`). Gas per hour of footage, estimated from one warm batch on in-process Hardhat (`experiments/gas_v2.txt`): 7.14M (1 min batches), 2.68M (10 min), 2.34M (1 h) |
+| `EvidenceLogV2.sol` | This system. Cameras registered by an admin; a submitter seals batches of rows (max 512); gaps are declared on-chain | Local Hardhat (`dev.sh`). Gas per hour of footage, estimated from one warm batch on in-process Hardhat (`experiments/gas_v2.txt`): 7.43M (1 min batches), 2.97M (10 min), 2.64M (1 h); 4 to 13 % more than with the 32-byte hash |
 | `EvidenceLog.sol` | V1, cited by paper 1 | Polygon Amoy (chainId 80002), [`0x1721939863cb1a54cC712C03dc828D8751FA109F`](https://amoy.polygonscan.com/address/0x1721939863cb1a54cC712C03dc828D8751FA109F), block 44,795,368 |
 
 The V1 deployment record and its compiled artifact are tracked in `ignition/deployments/chain-80002/`, so the deployed bytecode can be checked against the build.
