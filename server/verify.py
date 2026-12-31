@@ -66,11 +66,11 @@ REFITS = 6  # at most this many shift searches per alignment, each from the last
 EVIDENCE_BITS = 15  # recorded bit changes a run must reproduce ...
 EVIDENCE_RATE = 8  # ... and per 8 buckets of it; see _conclusive
 # Frames of another video mixed into a copy make its votes unclear, and unclear votes count for
-# little (_Track.weights), so such a copy scores too well. Set on the 33 development clips with
-# real mixed videos (experiments/mixed_frames.md): the most any honest copy reaches is a share of
-# 0; copies with every 2nd, 3rd or 4th frame, or 5 of 15, from another video have 0.236 or more.
-MIXED_BITS = 10  # a frame over this far from its bucket's vote does not look like the rest
-MIXED_SHARE = 0.1  # this share of such frames in every bucket of 10 s: not a whole-file match
+# little (_Track.weights), so such a copy scores too well. Set on 192 clips with real mixed videos
+# (experiments/mixed_frames.md): of the copies that match, honest ones reach a share of 0.162 at
+# most; those with every 2nd, 3rd or 4th frame, or 5 of 15, from another video 0.236 or more.
+MIXED_BITS = 11  # a frame over this far from its bucket's vote does not look like the rest
+MIXED_SHARE = 0.2  # this share of such frames in every bucket of 10 s: not a whole-file match
 MAX_TRACK_S = 600.0  # the upload is compared up to 10 minutes from its earliest frame
 MAX_FRAMES = 300 * 600  # 300 fps over MAX_TRACK_S; more is not camera footage
 MAX_PTS_S = 2.0**32  # about 136 years; larger frame times are crafted, not recorded

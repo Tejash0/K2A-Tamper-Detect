@@ -1,6 +1,6 @@
 # Frames of another video mixed into a copy
 
-Status: rules and settings fixed on 2026-12-31, final check not run yet.
+Status: rules fixed on 2026-12-31. The two settings were corrected once, the same day, before the final check. Final check not run yet.
 
 ## The problem
 
@@ -8,16 +8,27 @@ The verifier counts a differing bit by how clearly the copy's frames agree on it
 
 ## The check
 
-`server/verify.py`, `_Track.mixed`: a copy that would be `content_match` becomes `inconclusive`, with a note, if in some 10 s every part of 1.25 s has at least 10 % of frames more than 10 of 64 bits away from the part's vote, wherever the parts are placed. No other verdict changes.
+`server/verify.py`, `_Track.mixed`: a copy that would be `content_match` becomes `inconclusive`, with a note, if in some 10 s every part of 1.25 s has at least 20 % of frames more than 11 of 64 bits away from the part's vote, wherever the parts are placed. No other verdict changes.
 
 A camera pan or a cut also gives such frames, but only in some parts. In mixed copies they are everywhere.
 
-Set on the 33 practice clips, with real encoded videos (segments 2 to 4 of a clip, frames of another practice clip laid over it, CRF 28):
+The mixed copies are real encoded videos: segments 2 to 4 of a clip, frames of another clip laid over it, CRF 28.
 
-| Copies | Share of such frames, lowest and highest |
-|---|---|
-| Honest (297) | 0 for all |
-| Every 2nd, 3rd or 4th frame, or 5 of every 15 (132) | 0.236 or more for all |
+## How the settings were chosen, and changed once
+
+1. First set to 10 bits and 10 %, on the 33 practice clips, where no honest copy had a share above 0.
+2. Then tried on the 159 exam clips, whose verdicts were known. It held back 19 of 1,431 honest copies (1.3 %), all of 3 clips (`Fighting007`, `Fighting010`, `RoadAccidents117`), in which compression alone makes frames differ by 11 to 14 bits. That is within rule 3 but near it.
+3. So the share was measured for limits of 8 to 20 bits on all 192 clips, and the settings were chosen again. For the 1,116 honest copies and 229 mixed copies that match without the check:
+
+| Limit | Honest copies held back | Mixed copies missed |
+|---|---|---|
+| 10 bits, 10 % (first) | 19 | 0 |
+| 11 bits, 10 % | 18 | 0 |
+| **11 bits, 20 % (now)** | **0** | **0** |
+| 12 bits, 20 % | 0 | 1 |
+| 14 bits, 10 % | 0 | 1 |
+
+At 11 bits the highest share of an honest copy is 0.162, the lowest of a mixed copy 0.236. The numbers on these 192 clips are therefore no test of the check; only the final check is.
 
 ## Rules, written before the final check
 
@@ -31,6 +42,6 @@ As in the exam, a match between clips that show the same footage, judged from th
 
 ## Known limits, whatever the result
 
-- One clean part of 1.25 s in every 10 s, or fewer than about one foreign frame in ten, escapes the check.
+- One clean part of 1.25 s in every 10 s, or fewer than about one foreign frame in five, escapes the check. (With the first settings it was one in ten.) A majority vote ignores such a minority of frames by design; whether the older system would notice them was not tested.
 - So do frames of a picture that looks much the same, such as the same camera at another time.
 - Swaps of a second or two are not what this check looks for.
