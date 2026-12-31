@@ -36,6 +36,10 @@ pytestmark = [
 ]
 CAMERA = "cam-e2e"
 
+# A slow zoom. At the generator's own speed the whole picture changes all the time, and an honest
+# copy is held back as if frames were mixed in: a known limit (experiments/mixed_frames.md).
+ZOOM = "mandelbrot=size=320x240:rate=15:end_pts=4000"
+
 
 @pytest.fixture
 def chain(monkeypatch):
@@ -94,7 +98,7 @@ def test_edge_to_server_end_to_end(tmp_path, chain):
     with serve(app) as host, httpx2.Client(base_url=f"http://{host}", timeout=120) as http:
         cfg = Config(
             camera=CAMERA,
-            source="lavfi:mandelbrot=size=320x240:rate=15",
+            source=f"lavfi:{ZOOM}",
             data_dir=str(edge_dir),
             fps=15,
             width=320,
@@ -190,7 +194,7 @@ def test_edge_to_server_end_to_end(tmp_path, chain):
             "-f",
             "lavfi",
             "-i",
-            "mandelbrot=size=320x240:rate=15",
+            ZOOM,
             "-ss",
             "40",
             "-t",

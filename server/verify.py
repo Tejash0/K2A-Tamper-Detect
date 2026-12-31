@@ -334,7 +334,9 @@ class _Track:
         unlike its vote, wherever the buckets are placed. A cut or a camera pan does that to a
         few buckets, and quick cuts only to buckets that straddle them.
 
-        shortcut: one clean bucket in every 10 s, or frames of a similar picture, escape this.
+        shortcut: one clean bucket in every 10 s, or frames of a similar picture, escape this, and
+        10 s of fast movement of the whole picture are held back too; compare each frame with the
+        one before it if moving cameras are to be supported.
         """
         size = (self.end - self.start) // BUCKET_US - 1  # room for every placement
         need = min(hash_v2.BUCKETS, size)

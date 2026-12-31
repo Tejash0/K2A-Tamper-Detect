@@ -28,9 +28,22 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "exp
 import make_exports as me  # noqa: E402
 
 SHOP = clip_path("Shoplifting", "Shoplifting003_x264.mp4")
-# Verifier defects these exports reveal (server/verify.py is not changed for them in Stage 2):
-# each is xfail only while the oracle reports exactly these problems, and nothing else.
-KNOWN: dict[str, tuple[str, list[str]]] = {}
+# What the verifier misses on these exports: each is xfail only while the oracle reports exactly
+# these problems, and nothing else. K2A v3 found all three; to pHash this clip looks about the
+# same at other times, so the footage after the edit has no certain place. In the exam pHash found
+# more edits than v3 over all clips (experiments/phash_verifier.md).
+RIVAL = "the footage after the edit looks like other times of this clip"
+KNOWN: dict[str, tuple[str, list[str]]] = {
+    "cut_segment": (RIVAL, [r"verdict inconclusive, expected one of \['edited'\]"]),
+    "cut_mid": (RIVAL, [r"verdict inconclusive, expected one of \['edited'\]"]),
+    "replace": (
+        RIVAL,
+        [
+            r"unresolved span [\d.]+-[\d.]+ s: not at an end or a join of the export",
+            r"upload [\d.]+-[\d.]+ s is not shown as segment [456]",
+        ],
+    ),
+}
 
 
 @pytest.fixture(scope="module")

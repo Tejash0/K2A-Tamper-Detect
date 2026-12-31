@@ -77,4 +77,5 @@ So the known weak spot is confirmed on new clips: more than half of the copies w
 
 - One clean part of 1.25 s in every 10 s, or fewer than about one foreign frame in five, escapes the check. (With the first settings it was one in ten.) A majority vote ignores such a minority of frames by design; whether the older system would notice them was not tested.
 - So do frames of a picture that looks much the same, such as the same camera at another time.
+- Found after the final check, by a live test with a computer-made zoom: constant fast movement of the whole picture looks like mixed frames too, so an honest copy is held back as `inconclusive`. In a trial with a window sliding over one clip, 20 pixels a second in a picture 320 wide passed and 40 did not. No honest copy of the 304 UCF-Crime clips used here did this, but a camera on patrol or on a vehicle would. The check was not changed after its final test; telling the two apart (in a movement each frame resembles the one before it) needs a new version and new clips.
 - Swaps of a second or two are not what this check looks for.
