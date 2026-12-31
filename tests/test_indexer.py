@@ -1,5 +1,6 @@
 """Indexer edge cases against a fake RPC: a block that changes mid-read, stopping, key rotation."""
 
+import sqlite3
 import threading
 from types import SimpleNamespace
 
@@ -73,3 +74,24 @@ def test_reregistered_camera_key_replaces_the_old_one(tmp_path):
     new_pub = record.public_bytes(record.new_key())
     store.put_camera_key(cam, new_pub)  # e.g. after a dev chain restart with a new edge key
     assert store.camera_key(cam) == new_pub
+
+
+def test_a_database_with_an_older_hash_is_refused(tmp_path):
+    path = str(tmp_path / "s.sqlite3")
+    for size, table in ((64, "rows"), (32, "rows"), (32, "backup_rows")):
+        store = Store(path)
+        store._db.execute("PRAGMA foreign_keys=OFF")
+        names = [c[1] for c in store._db.execute(f"PRAGMA table_info({table})")]
+        store._db.execute("DELETE FROM rows")
+        store._db.execute(
+            f"INSERT INTO {table} VALUES ({', '.join('?' * len(names))})",
+            ["0x" + "11" * size if n == "k2a" else 1 for n in names],
+        )
+        store.close()
+        if size == 64:
+            Store(path).close()
+        else:
+            with pytest.raises(ValueError, match="another perceptual hash"):
+                Store(path)
+            with sqlite3.connect(path) as db:
+                db.execute(f"DELETE FROM {table}")

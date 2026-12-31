@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from k2a import record
+from k2a import phash, record
 
 from .verify import Batch, Candidate, Evidence
 
@@ -115,6 +115,15 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(SCHEMA)
+        # One archive holds one perceptual hash, so the first row of each table speaks for all.
+        for table in ("rows", "backup_rows"):
+            row = self._db.execute(f"SELECT k2a FROM {table} ORDER BY rowid LIMIT 1").fetchone()
+            if row and len(row[0]) != 2 + 2 * phash.BYTES:
+                self._db.close()
+                raise ValueError(
+                    f"{path} holds rows of another perceptual hash ({len(row[0]) // 2 - 1} bytes,"
+                    f" not {phash.BYTES}); use a new data_dir"
+                )
 
     def close(self) -> None:
         with self._lock:
