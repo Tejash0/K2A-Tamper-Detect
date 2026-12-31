@@ -1,7 +1,7 @@
 # Hash design search: results
 
 Plan and rules: `SEARCH_PLAN.md`. Written 2026-12-27 from the programs' own output.
-**The system does not use any of these designs yet.** It still runs K2A v3 `norm.128.nb.plus` (256 bits, limit 2 bits).
+**The system does not use any of these designs.** At the time it ran K2A v3 `norm.128.nb.plus` (256 bits, limit 2 bits).
 
 | File | What | sha256 |
 |---|---|---|
@@ -9,7 +9,7 @@ Plan and rules: `SEARCH_PLAN.md`. Written 2026-12-27 from the programs' own outp
 | `search_step3_verdict.csv` | First final test, 200 clips | `7cd794ed...` |
 | `search_step4_verdict.csv` | Second final test, 127 clips | `813c215e...` |
 
-These are copies of the files in `.cache/search_step*/results/`, which git ignores. The step 1 ranking (34 MB) and the per-segment files stay only there.
+The programs are in the tag `k2a-v3-final`. The step 1 ranking (34 MB) and the per-segment files are not in git; the project keeps them in a separate archive. The picture frames were deleted on 2026-12-31 and can be made again from the videos.
 
 ## What was run
 

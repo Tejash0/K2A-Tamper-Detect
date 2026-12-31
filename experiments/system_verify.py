@@ -23,7 +23,6 @@ from dataclasses import asdict
 import av
 import harness as H
 import make_exports as me
-import search_prepare as sp
 
 from k2a import phash
 from server import verify
@@ -32,6 +31,11 @@ EXP = os.path.join(H.ROOT, "experiments")
 OUT = os.path.join(EXP, ".cache", "system_verify")
 EXAM = os.path.join(EXP, "results_phash_verify.csv")
 SETS = {"dev": ("results.csv", "test_videos"), "exam": ("heldout2_manifest.csv", "videos")}
+ENCODES = {  # the two copies the exam made besides those of make_exports.py
+    "heavy": ["-an", "-c:v", "libx264", "-preset", "veryfast", "-threads", "1",
+              "-pix_fmt", "yuv420p", "-crf", "35"],
+    "fps15": ["-vf", "fps=15", *H.X264, "-crf", "23"],
+}  # fmt: skip
 WRONG_PLACE = "the export holds no such footage there"  # make_exports.check()
 
 
@@ -77,7 +81,7 @@ def own(src: str) -> dict[str, list]:
         add(name, os.path.join(out, expected[name]["file"]), rows, expected[name])
     joined = os.path.join(out, expected["concat3"]["file"])
     for name in ("heavy", "fps15"):
-        add(name, H.encode(joined, sp.ENCODES[name]), rows, expected["concat3"])
+        add(name, H.encode(joined, ENCODES[name]), rows, expected["concat3"])
     for seconds in (1, 2):
         pieces = [(src, 0, 12.3), (src, 45, 45 + seconds), (src, 12.3 + seconds, 30)]
         add(f"swap{seconds}", H.upload(pieces, 28), rows)

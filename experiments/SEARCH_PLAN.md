@@ -1,6 +1,7 @@
 # K2A hash search: project context and test plan
 
 Read this whole file before working on the hash search. Nothing loads it automatically.
+**Since 2026-12-31 the programs named here are only in the tag `k2a-v3-final`.**
 Status (2026-12-24): first trial done, rules revised after it and after an independent review (section 11). **The full run starts only when the user says so, in a new conversation. How to run it: section 10.**
 Status (2026-12-27, midday): steps 1 to 3 are done and no design passed step 3. One new final test, step 4, is fixed in section 12.
 **Status (2026-12-27, evening): the search is finished. All three designs passed step 4. Results, both final tests: `search_results.md`. The system still uses today's hash; the winner has not been through `server/verify.py`. The two status lines above are history.**

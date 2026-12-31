@@ -1,6 +1,6 @@
 # K2A against other hashes at equal size
 
-Made by `compare.py --report`; its rules are at the top of that file. Tuned on 200 clips (step 2), tested on 127 other clips (step 4) with the limits of the tuning clips.
+Made by `compare.py --report`; its rules are at the top of that file, which is in the tag `k2a-v3-final`. Tuned on 200 clips (step 2), tested on 127 other clips (step 4) with the limits of the tuning clips.
 Copies: share of honest copies matched. Edits: share of 0.5, 1 and 2 s swaps flagged. Brackets: 95 % interval of K2A minus the other method, in points, from resampling clips.
 
 ## At most 256 bits (32 bytes) per 10 s
