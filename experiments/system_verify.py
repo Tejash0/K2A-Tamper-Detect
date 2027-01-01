@@ -7,9 +7,10 @@ with experiments/results_phash_verify.csv: verdict, named segment, right camera,
 An upload the mixed-frames rule of server/verify.py holds back must have been content_match there.
 
 --set final: the clips of heldout_manifest.csv with 60 s or more, new to this hash in the verifier.
-The same uploads, and per clip (in all sets) four copies of concat3 with frames of another clip
-mixed in (MIXES). Rules, written before the run: mixed_frames.md. The old system judges them too:
---old FOLDER is a checkout of the tag k2a-v3-final. Writes results_mixed_frames_<set>.csv.
+The same uploads, and per clip (in all sets) copies of concat3 with another clip mixed in (MIXES).
+Rules, written before the run: flicker.md; the first check with the first four kinds of MIXES, as
+run at commit 8c0205e: mixed_frames.md. The old system judges them too: --old FOLDER is a checkout
+of the tag k2a-v3-final. Writes results_flicker_<set>.csv.
 
 Usage: system_verify.py --set dev|exam|final [--workers N] [--limit N] [--old FOLDER]
 Output: experiments/.cache/system_verify/ (a finished clip is not run again); exit code 1 if any
@@ -53,12 +54,32 @@ ENCODES = {  # the two copies the exam made besides those of make_exports.py
               "-pix_fmt", "yuv420p", "-crf", "35"],
     "fps15": ["-vf", "fps=15", *H.X264, "-crf", "23"],
 }  # fmt: skip
+HALF_REAL = ("halves", "halvesh")  # a majority vote follows these: a known limit
 SHIFT = 7  # the other video is the clip this many places further on
-MIXES = {  # which frames (n) come from the other video
-    "mix2": "not(mod(n,2))",
-    "mix3": "not(mod(n,3))",
-    "mix4": "not(mod(n,4))",
-    "blocks": "lt(mod(n,15),5)",
+CLEAN = "gte(mod(t,10),1.25)"
+MIXES = {  # when (frame n, time t) the other video is shown, and when as its negative
+    "mix2": ("not(mod(n,2))", None),
+    "mix3": ("not(mod(n,3))", None),
+    "mix4": ("not(mod(n,4))", None),
+    "blocks": ("lt(mod(n,15),5)", None),
+    # The first 1.25 s (..h: 5 s) of every 10 s left clean.
+    "mix3c": (f"{CLEAN}*not(mod(n,3))", None),
+    "mix4c": (f"{CLEAN}*not(mod(n,4))", None),
+    "blocksc": (f"{CLEAN}*lt(mod(n,15),5)", None),
+    "alt2": (f"{CLEAN}*mod(n,2)", None),
+    "alt2h": ("gte(mod(t,10),5)*mod(n,2)", None),
+    # The other video in turn with its own negative, so that the votes tie.
+    "flick": (CLEAN, "mod(n,2)"),
+    "flick3": (f"{CLEAN}*gt(mod(n,3),0)", "mod(n,2)"),
+    "flickh": ("gte(mod(t,10),5)", "mod(n,2)"),
+    "slow": (CLEAN, "gte(mod(t,0.6),0.3)"),
+    "slowh": ("gte(mod(t,10),5)", "gte(mod(t,0.6),0.3)"),
+    # Real, other, negative in every 1.25 s; the last two: a bit more than half real, no negative.
+    "thirds": (f"{CLEAN}*gte(mod(t,1.25),0.42)", "gte(mod(t,1.25),0.84)"),
+    "thirdsh": ("gte(mod(t,10),5)*gte(mod(t,1.25),0.42)", "gte(mod(t,1.25),0.84)"),
+    "most": (f"{CLEAN}*gte(mod(t,1.25),0.5)", "gte(mod(t,1.25),0.875)"),
+    "halves": (f"{CLEAN}*gte(mod(t,1.25),0.65)", None),
+    "halvesh": ("gte(mod(t,10),5)*gte(mod(t,1.25),0.65)", None),
 }
 WRONG_PLACE = "the export holds no such footage there"  # make_exports.check()
 
@@ -95,9 +116,11 @@ def mixed(path: str, other: str, name: str) -> str:
     with av.open(path) as c:
         v = c.streams.video[0]
         size, rate = f"{v.codec_context.width}:{v.codec_context.height}", v.average_rate
+    shown, negative = MIXES[name]
+    turn = f",split[p][q];[q]negate[r];[p][r]overlay=enable='{negative}'" if negative else ""
     graph = (
-        f"[1:v]fps={rate},scale={size},setsar=1[o];[0:v]setsar=1[a];"
-        f"[a][o]overlay=enable='{MIXES[name]}',format=yuv420p[v]"
+        f"[1:v]fps={rate},scale={size},setsar=1{turn}[o];[0:v]setsar=1[a];"
+        f"[a][o]overlay=enable='{shown}',format=yuv420p[v]"
     )
     args = ["-filter_complex", graph, "-map", "[v]", *H.X264, "-crf", "28"]
     key = H._key(H._sha(path), H._sha(other), *H.tools(), *args)
@@ -219,7 +242,7 @@ def compare(which: str, got: dict[str, dict[str, list]]) -> bool:
 
 
 def rules(got: dict[str, dict[str, list]], old: list[dict[str, str]]) -> bool:
-    """The three rules of mixed_frames.md."""
+    """The four rules of flicker.md."""
     lines = [(clip, t, x) for clip, tests in got.items() for t, xs in tests.items() for x in xs]
     similar = ("content_match", "edited")
     bad = [(c, t) for c, t, x in lines if t in (*HONEST, "exact") and x[0] == "edited"]
@@ -233,10 +256,19 @@ def rules(got: dict[str, dict[str, list]], old: list[dict[str, str]]) -> bool:
     print("rule 2, mixed copies matched, new system:", new, "old system:", before)
     print("  held back by the new rule:",
           {m: sum(t == m and x[4] == "1" for _, t, x in lines) for m in MIXES})  # fmt: skip
-    print(f"rule 3, honest copies: {matched} of {len(honest)} matched, {held} held back"
+    rest = [n for m, n in new.items() if m not in HALF_REAL]
+    fakes = sum(t in MIXES and t not in HALF_REAL for _, t, _ in lines)
+    print(f"  in all {sum(new.values())}, old system {sum(before.values())}")
+    print(f"rule 3, without {HALF_REAL}: {sum(rest)} of {fakes} matched")
+    print(f"rule 4, honest copies: {matched} of {len(honest)} matched, {held} held back"
           f" ({100 * held / len(honest):.1f} points)")  # fmt: skip
-    ok = not bad, sum(new.values()) <= sum(before.values()), 100 * held <= 2 * len(honest)
-    print("rules 1, 2, 3:", *("pass" if x else "FAIL" for x in ok))
+    ok = (
+        not bad,
+        sum(new.values()) <= sum(before.values()),
+        100 * sum(rest) <= fakes,
+        100 * held <= 2 * len(honest),
+    )
+    print("rules 1, 2, 3, 4:", *("pass" if x else "FAIL" for x in ok))
     return all(ok)
 
 
@@ -268,7 +300,7 @@ def main() -> None:
     if args.old:
         old = old_system(args.old, paths)
         if not args.limit:
-            with open(os.path.join(EXP, f"results_mixed_frames_{args.set}.csv"), "w") as f:
+            with open(os.path.join(EXP, f"results_flicker_{args.set}.csv"), "w") as f:
                 w = csv.writer(f, lineterminator="\n")
                 w.writerow(COLUMNS)
                 for (clip, tests), before in zip(got.items(), old, strict=True):

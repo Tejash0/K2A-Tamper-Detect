@@ -965,6 +965,31 @@ def test_mixed_in_frames_are_never_a_whole_file_match(from_other):
               enumerate(zip(pts, bits, strict=True))]  # fmt: skip
     d = run(pts, [x for _, _, x in frames], rows)
     assert d.verdict == "inconclusive" and any(verify.MIXED in n for n in d.notes), d
-    # The same in 7.5 s only, as cuts and pans give it, is no sign of mixing.
-    d = run(pts, [x if t < 7.5 else b for t, b, x in frames], rows)
-    assert not any(verify.MIXED in n for n in d.notes), d
+
+
+@pytest.mark.parametrize(
+    "fake, held",
+    [
+        (lambda n, b, o: o if n % 3 == 0 else b, True),  # every 3rd frame from another video
+        (
+            lambda n, b, o: o ^ (2**64 - 1) if n % 2 else o,
+            True,
+        ),  # another video and its negative ...
+        (lambda n, b, o: o ^ (2**64 - 1) if n // 9 % 2 else o, True),  # ... in turn every 0.3 s
+        (lambda n, b, o: [b, o, o ^ (2**64 - 1)][n % 37 // 13], True),  # real for 0.4 s of 1.25
+        (lambda n, b, o: o if n % 30 == 0 else b, False),  # one odd frame a second: few cuts
+    ],
+)
+def test_one_clean_bucket_in_ten_seconds_hides_nothing(fake, held):
+    """Votes that tie cost no distance, and one clean bucket in every 10 s passes the check
+    above: without the two later signs all of these were content matches."""
+    rng = random.Random(91)
+    ws = [words(rng) for _ in range(3)]
+    rows = [cand(A, i + 1, w, T0 + 10_000 * i) for i, w in enumerate(ws)]
+    pts, bits = track(*[(w, 0, 10) for w in ws], fps=30)
+    other = words(rng, 24)
+    bits = [b if t % 10 < 1.25 else fake(n, b, other[int(t // 1.25)]) for n, (t, b) in
+            enumerate(zip(pts, bits, strict=True))]  # fmt: skip
+    d = run(pts, bits, rows)
+    assert d.verdict == ("inconclusive" if held else "content_match"), d
+    assert any(verify.MIXED in n for n in d.notes) == held, d

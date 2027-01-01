@@ -71,6 +71,14 @@ EVIDENCE_RATE = 8  # ... and per 8 buckets of it; see _conclusive
 # most; those with every 2nd, 3rd or 4th frame, or 5 of 15, from another video 0.236 or more.
 MIXED_BITS = 11  # a frame over this far from its bucket's vote does not look like the rest
 MIXED_SHARE = 0.2  # this share of such frames in every bucket of 10 s: not a whole-file match
+# One clean bucket in every 10 s gets past that, so three more signs, set on the same clips
+# (experiments/flicker.md). Honest copies that match reach 22 jumps, a share of 0.297 and, at the
+# lowest, a weight of 4.4; the fakes each sign is for: 29 or more, 0.401 or more, 0.78 or less.
+JUMP_BITS = 20  # a frame over this far from the one before it shows another picture
+JUMPS = 25  # so many of these in 10 s: not a whole-file match
+UNLIKE_BITS = 22  # a frame over this far from its bucket's vote shows something else
+UNLIKE_SHARE = 0.35  # this share of such frames over 5 s: not a whole-file match
+CLEAR = 3  # a matched bucket's mean weight (0 to 15) below this: its frames say nothing
 MAX_TRACK_S = 600.0  # the upload is compared up to 10 minutes from its earliest frame
 MAX_FRAMES = 300 * 600  # 300 fps over MAX_TRACK_S; more is not camera footage
 MAX_PTS_S = 2.0**32  # about 136 years; larger frame times are crafted, not recorded
@@ -78,7 +86,7 @@ DECODE_S = 60.0  # wall-clock decode budget per upload; the rest is reported unr
 # shortcut: DECODE_S is wall-clock and checked between frames, so a loaded server examines less
 # (reported as unresolved); a pixel budget would make it deterministic.
 MAX_ROWS = 100_000  # different candidate rows per upload (about 11 camera-days)
-# shortcut: a candidate does not carry its batch's hash tag (sw_version). record.Row refuses the
+# shortcut: a candidate does not carry its batch's hash tag (sw_version). The store refuses the
 # 32-byte hashes from before ph512; join the tag in store.candidates if another 64-byte one comes.
 # shortcut: the rows read are held in memory (about 0.5 KB each, 50 MB at MAX_ROWS); a word
 # index in SQLite would let the server seed without reading every candidate row.
@@ -329,32 +337,59 @@ class _Track:
         lead = 2 * (self.cum[hi] - self.cum[lo]) - n
         return np.rint(15 * np.abs(lead) / np.maximum(n, 1)).astype(np.int64)
 
-    def mixed(self) -> tuple[int, int] | None:
-        """The first 10 s (all of a shorter upload) in which every bucket holds many frames
-        unlike its vote, wherever the buckets are placed. A cut or a camera pan does that to a
-        few buckets, and quick cuts only to buckets that straddle them.
-
-        shortcut: one clean bucket in every 10 s, or frames of a similar picture, escape this, and
-        10 s of fast movement of the whole picture are held back too; compare each frame with the
-        one before it if moving cameras are to be supported.
-        """
-        size = (self.end - self.start) // BUCKET_US - 1  # room for every placement
-        need = min(hash_v2.BUCKETS, size)
-        if need < 1:
-            return None
-        found = np.ones(size - need + 1, dtype=bool)
-        for shift in range(0, BUCKET_US, BUCKET_US // 5):
+    def unlike(self, bits: int) -> np.ndarray:
+        """Share of frames over this many bits from their bucket's vote: a row for each of 5
+        placements of the buckets, a column per bucket that fits at every placement."""
+        size = (self.end - self.start) // BUCKET_US - 1
+        rows = []
+        for shift in range(0, BUCKET_US, BUCKET_US // 5) if size > 0 else ():
             starts = self.start + shift + BUCKET_US * np.arange(size, dtype=np.int64)
             words, n = self.words(starts)
             k = (self.t - starts[0]) // BUCKET_US
             ok = (k >= 0) & (k < size)
-            far = np.bitwise_count(self.b[ok] ^ words[k[ok]]) > MIXED_BITS
-            odd = np.bincount(k[ok], far, size) >= MIXED_SHARE * np.maximum(n, 1)
-            found &= np.convolve(odd, np.ones(need), "valid") == need
-        if not found.any():
-            return None
-        first = self.start + BUCKET_US * int(np.argmax(found))
-        return first, first + BUCKET_US * need
+            far = np.bitwise_count(self.b[ok] ^ words[k[ok]]) > bits
+            rows.append(np.bincount(k[ok], far, size) / np.maximum(n, 1))
+        return np.array(rows)
+
+    def mixed(self) -> tuple[int, int] | None:
+        """The first 10 s (all of a shorter upload) in which every bucket holds many frames
+        unlike its vote, or 5 s with very many very unlike ones, wherever the buckets are placed.
+        A cut or a camera pan does that to a few buckets, and quick cuts only to buckets that
+        straddle them.
+
+        shortcut: frames of a similar picture escape this, and so does a copy of which a bit more
+        than half of every bucket is real; 10 s of fast movement of the whole picture are held
+        back too. jumping() alone tells movement from mixing, if moving cameras are to be
+        supported.
+        """
+        for bits, share, need, judge in (
+            (MIXED_BITS, MIXED_SHARE, hash_v2.BUCKETS, np.min),
+            (UNLIKE_BITS, UNLIKE_SHARE, hash_v2.BUCKETS // 2, np.mean),
+        ):
+            odd = self.unlike(bits)
+            if not odd.size:
+                return None
+            need = min(need, odd.shape[1])
+            runs = np.lib.stride_tricks.sliding_window_view(odd, need, axis=1)
+            found = judge(runs, axis=2).min(0) >= share
+            if found.any():
+                first = self.start + BUCKET_US * int(np.argmax(found))
+                return first, first + BUCKET_US * need
+        return None
+
+    def jumping(self) -> tuple[int, int] | None:
+        """The first 10 s in which the picture changes completely JUMPS times."""
+        at = self.t[1:][np.bitwise_count(self.b[1:] ^ self.b[:-1]) > JUMP_BITS]
+        first, last = at[: max(len(at) - JUMPS + 1, 0)], at[JUMPS - 1 :]
+        close = np.flatnonzero(last - first < hash_v2.BUCKETS * BUCKET_US)
+        return (int(first[close[0]]), int(last[close[0]])) if len(close) else None
+
+    def unclear(self, starts: list[int]) -> tuple[int, int] | None:
+        """The first of these buckets whose frames agree on almost nothing: a tie costs no
+        distance (weights()), so a bucket of ties matches any recording."""
+        clear = self.weights(np.array(starts, dtype=np.int64)).mean(1)
+        found = [s for s, x in zip(starts, clear, strict=True) if x < CLEAR]
+        return (min(found), min(found) + BUCKET_US) if found else None
 
     def s(self, us: float) -> float:
         """Upload time in seconds from the earliest frame."""
@@ -1225,7 +1260,8 @@ def match(
     if open_parts or "open" in outcome:
         notes.append("parts of the upload are not verified, so it is not a whole-file match")
         return Decision("inconclusive", found, [], checked, notes, spans, events)
-    if odd := tr.mixed():
+    starts = [x.u0 for r in anchors for x in r.buckets]
+    if odd := tr.mixed() or tr.jumping() or tr.unclear(starts):
         where = f"upload {tr.s(odd[0])}-{tr.s(odd[1])} s"
         notes.append(
             f"{where}: {MIXED}; another video may be mixed in, so it is not a whole-file match"
