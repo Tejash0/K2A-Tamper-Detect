@@ -223,7 +223,7 @@ The V1 deployment record and its compiled artifact are tracked in `ignition/depl
 | `frontend/` | React UI |
 | `contracts/`, `ignition/`, `test/` | Solidity, deploy modules, Hardhat tests |
 | `tests/` | pytest suite |
-| `scripts/` | `register_camera.py`, `smoke.sh`, gas scripts, `export_abi.py` |
+| `scripts/` | `register_camera.py`, `smoke.sh`, `bench.py` (speed of each step; results in `experiments/speed.md`), gas scripts, `export_abi.py` |
 | `models/yolov8n-320.onnx` | Person detector |
 | `experiments/` | Paper 1 harness (`results.csv` is ground truth), the v2 pre-check, `make_exports.py` (edited copies of recorded footage: trims, cuts, splice, replace, re-encodes, photometric, each with a ground-truth `expected/<name>.json` computed from the applied edits, never from the verifier), and the iteration-2 study: `harness.py` and `analyze.py` (`roc_v2.md`, `roc_v3_dev.md`, `roc_v3_heldout.md`, each with a provenance record) and the held-out clip lists `heldout_manifest.csv` and `heldout2_manifest.csv`. The search for a better hash (`search_results.md`), the exam of the present one (`phash_verifier.md`) and the check of the whole system against it (`system_verify.py`, `mixed_frames.md`); programs of finished studies are in the tag `k2a-v3-final` |
 | `dev.sh` | Local stack up/down |
