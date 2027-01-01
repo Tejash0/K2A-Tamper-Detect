@@ -993,3 +993,26 @@ def test_one_clean_bucket_in_ten_seconds_hides_nothing(fake, held):
     d = run(pts, bits, rows)
     assert d.verdict == ("inconclusive" if held else "content_match"), d
     assert any(verify.MIXED in n for n in d.notes) == held, d
+
+
+def test_each_sign_of_mixing_works_alone():
+    """One made-up copy per sign that only this sign sees, so none can break unnoticed."""
+    rng = random.Random(92)
+    pts, bits = track((words(rng), 0, 10), (words(rng), 0, 10), fps=30)
+    other = words(rng, 16)
+
+    def signs(show):
+        tr = verify._Track(pts, [show(n, t, b, other[int(t // 1.25)]) for n, (t, b) in
+                                 enumerate(zip(pts, bits, strict=True))])  # fmt: skip
+        every = [tr.start + verify.BUCKET_US * k for k in range(16)]
+        return [x is not None for x in (tr.mixed(), tr.jumping(), tr.unclear(every))]
+
+    assert signs(lambda n, t, b, o: b) == [False, False, False]
+    # Every 4th frame foreign, but only in every other bucket.
+    assert signs(lambda n, t, b, o: o if t % 2.5 > 1.25 and n % 4 == 0 else b) == [
+        False, True, False]  # fmt: skip
+    # 0.4 s of the other video in every bucket: a minority, and two jumps a bucket.
+    assert signs(lambda n, t, b, o: o if t % 1.25 > 0.85 else b) == [True, False, False]
+    # One bucket of 20 s is another video, then its negative.
+    assert signs(lambda n, t, b, o: b if not 5 <= t < 6.25 else o ^ (2**64 - 1)
+                 if t < 5.625 else o) == [False, False, True]  # fmt: skip
