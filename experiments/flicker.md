@@ -56,7 +56,7 @@ A majority vote follows the majority. If a bit more than half of every 1.25 s is
 
 ## Rules, written before the final check
 
-`system_verify.py --set final`, run once, on the same 112 clips as in `mixed_frames.md`. They are not unseen any more: that check ran on them, and its verdicts are known. But they had no part in finding or setting these three signs, and no fake of the new kinds was made from them before.
+`system_verify.py --set final`, run once, on the same 112 clips as in `mixed_frames.md`. They are not unseen any more: that check ran on them, and its verdicts are known. (Found afterwards: `Assault008` shows the same footage as the exam clip `Fighting044`. Without it the result is the same: 10 of 2,109 fakes match, old system 83, and 1 of 999 honest copies is held back.) But they had no part in finding or setting these three signs, and no fake of the new kinds was made from them before.
 
 1. No honest copy is called `edited`, and no wrong clip or wrong time is matched (as rule 1 of `mixed_frames.md`).
 2. Over all 19 kinds of fakes, with `halves` and `halvesh` included, no more are `content_match` than with the old system on the same files.
