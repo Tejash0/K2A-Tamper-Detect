@@ -119,7 +119,7 @@ When nothing in the upload can be placed (`ambiguous`, or `inconclusive` with no
 
 Temporal evidence: a matched run must reproduce at least 15 of the recording's bit changes between consecutive buckets, and 8 per 10 s of its length. A static or quiet scene looks like the same camera at other times; only the changes tell the times apart. In the exam, 638 uploads of other times of the same clip gave no `content_match` and no `edited`; one more clip, a web video that replays its own footage, was left out of that count beforehand. Cases from one clip are in `tests/fixtures/same_camera_negatives.json`.
 
-Limits (the settings were fixed on development clips and the exam then tested the verdicts, not each setting; those of the mixed-frames check were chosen on development and exam clips and tested on 112 others):
+Limits (the settings were fixed on development clips and the exam then tested the verdicts, not each setting; those of the checks for mixed-in frames and flicker were chosen on development and exam clips and tested on 112 others):
 
 - It describes similarity; it does not detect tampering in general. A change within the threshold (an overlay, a few frames, a short cut) looks matched. In the exam 81 of 158 copies with 1 s replaced were a `content_match`, and none was found.
 - At least 2 whole buckets (2.5 s) are needed to compare. Slivers under 1.25 s at edges and junctions are `unresolved` and do not block a `content_match`, unless a whole bucket compared there failed. So a small change (up to a distance of 219) within the first or last 1.25 s can pass as `content_match` when a slightly shifted offset explains the rest; that stretch is then shown as `unresolved`.
@@ -198,7 +198,8 @@ Why it replaced K2A v3: at equal size pHash matched more copies than K2A (`exper
 
 - The last row is what got worse. Nearly all of it is copies with 1 s replaced.
 - A third of honest copies are still not matched, mostly still scenes, where several times fit equally well.
-- Frames of another video mixed all through a copy make its votes unclear and would score too well. The verifier looks for them and answers `inconclusive`: in its final check on 112 other clips none of 448 such copies was a `content_match` (18 with K2A v3) and no honest copy was held back. Fewer than about one foreign frame in five escapes it, and an honest copy of footage in which the whole picture moves fast for 10 s on end (a patrolling or vehicle camera) is held back too (`experiments/mixed_frames.md`).
+- Frames of another video mixed into a copy, or another video shown in turn with its own negative, make the votes unclear and would score too well. The verifier looks for both and answers `inconclusive`. In the final check on 112 other clips none of 1,904 such copies of 17 kinds was a `content_match` (76 with K2A v3). If a bit more than half of every 1.25 s is real, the vote follows that half: 10 of 224 such copies passed (8 with K2A v3). Fewer than about one foreign frame in five can escape too (`experiments/mixed_frames.md`, `experiments/flicker.md`).
+- Those checks can hold back an honest copy as `inconclusive`: 1 of 1,008 in that check, 3 of 112 copies with simulated low light (noise in a dark picture looks like jumps), and footage in which the whole picture moves fast for 10 s on end (a patrolling or vehicle camera). Real night footage was not tested.
 - All clips are from UCF-Crime; no real camera footage was tested.
 
 The hash matches a copy back to its recorded segment (`content_match`, perceptual similarity, not proof of origin). It is not a tamper detector.

@@ -1,6 +1,6 @@
 # Flicker: a hole in the mixed-frames check
 
-**Status: rules written, final check not run yet.**
+**All four rules passed on 2027-01-01**, on 112 clips, run once at commit `9c006e3`. Rules and settings were committed before the run and not changed after it. Every verdict: `results_flicker_final.csv`.
 
 ## The problem
 
@@ -64,3 +64,39 @@ A majority vote follows the majority. If a bit more than half of every 1.25 s is
 4. All checks together hold back at most 2 % of the honest copies.
 
 Every kind is reported on its own. Nothing is tuned after the run. If a rule fails, that is the result.
+
+## Result of the final check
+
+| Rule | Result | |
+|---|---|---|
+| 1. Honest copies called `edited`, wrong clips, wrong times | 0 | pass |
+| 2. All 2,128 fakes called `content_match` | 10, old system 84 | pass |
+| 3. The 1,904 fakes of the 17 other kinds | 0 | pass |
+| 4. Honest copies held back (of 1,008) | 1 (0.1 %) | pass |
+
+| Kind of fake (112 copies each) | `content_match` now | Would match without the checks | Old system |
+|---|---|---|---|
+| Frames of another video all through (`mix2`, `mix3`, `mix4`, `blocks`) | 0 | 125 | 18 |
+| The same with clean parts (`mix3c`, `mix4c`, `blocksc`, `alt2`, `alt2h`) | 0 | 175 | 22 |
+| Another video and its negative in turn (`flick`, `flick3`, `flickh`, `slow`, `slowh`) | 0 | 72 | 26 |
+| Real, other video and negative in turn (`thirds`, `thirdsh`, `most`) | 0 | 57 | 10 |
+| **A bit more than half real (`halves`, `halvesh`)** | **10 of 224** | 43 | **8** |
+
+- On the last line the new system is not better than the old one, and on `halvesh` alone it is worse (9 against 5).
+- For 0 of 1,904 the 95 % upper limit would be 0.2 % if the copies were independent. They come from 112 clips, so it is really higher (2.6 % for 0 of 112).
+- Most fakes that are not a match are `ambiguous`, not recognised as fakes: many of these clips are still scenes, where no copy can be placed.
+
+### What it costs
+
+Four copies that matched in the first final check are now `inconclusive`, all because of the jumps sign:
+
+| Copy | Jumps in 10 s (limit 25) |
+|---|---|
+| `Abuse032`, darkened (`lowlight`) | 59 |
+| `Fighting019`, darkened (`lowlight`) | 37 |
+| `Arson052`, darkened (`lowlight`) | 30 |
+| `Fighting019`, half size (`half`) | 25 |
+
+Rule 4 counts only the last one, because `lowlight` is not among the 9 kinds it names. So 3 of 112 copies with simulated low light lost their match (75 before, 72 now): noise in a dark picture can change the hash from one frame to the next. The fakes this sign is for had as few as 29 jumps on the choosing clips, so the limit cannot go much higher. Real night footage was not tested and may be held back more often.
+
+No other verdict of the first final check changed.
